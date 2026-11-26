@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     # LAN IP; in production there is no default, so only CORS_ORIGINS is allowed.
     CORS_ORIGIN_REGEX: str | None = None
 
+    # Optional regex of extra allowed origins. In development it defaults to localhost plus
+    # private-network addresses (10.x, 192.168.x, 172.16-31.x) so the app works when opened via a
+    # LAN IP; in production there is no default, so only CORS_ORIGINS is allowed.
+    CORS_ORIGIN_REGEX: str | None = None
+
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
