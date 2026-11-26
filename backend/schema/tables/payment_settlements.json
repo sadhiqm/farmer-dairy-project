@@ -1,0 +1,122 @@
+{
+  "columns": {
+    "approved_amount": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(12, 2)"
+    },
+    "calculated_amount": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(12, 2)"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "farmer_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "paid_amount": {
+      "default": null,
+      "nullable": true,
+      "type": "NUMERIC(12, 2)"
+    },
+    "payment_date": {
+      "default": null,
+      "nullable": true,
+      "type": "DATE"
+    },
+    "payment_mode": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "period_end": {
+      "default": null,
+      "nullable": false,
+      "type": "DATE"
+    },
+    "period_start": {
+      "default": null,
+      "nullable": false,
+      "type": "DATE"
+    },
+    "reference_no": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(100)"
+    },
+    "status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    },
+    "status_note": {
+      "default": "NULL",
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "total_litres": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "updated_at": {
+      "default": "NULL",
+      "nullable": true,
+      "type": "DATETIME"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_payment_settlements_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_payment_settlements_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_payment_settlements_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

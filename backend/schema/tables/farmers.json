@@ -1,0 +1,108 @@
+{
+  "columns": {
+    "bank_account_no": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "farmer_uid": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(50)"
+    },
+    "full_name": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(150)"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "ifsc_code": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(20)"
+    },
+    "is_active": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "phone": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(20)"
+    },
+    "pin_code": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(10)"
+    },
+    "sms_enabled": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "village": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(100)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    }
+  ],
+  "indexes": {
+    "ix_farmers_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_farmers_farmer_uid": {
+      "columns": [
+        "farmer_uid"
+      ],
+      "unique": true
+    },
+    "ix_farmers_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "ix_farmers_phone": {
+      "columns": [
+        "phone"
+      ],
+      "unique": false
+    },
+    "ix_farmers_village": {
+      "columns": [
+        "village"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

@@ -22,3 +22,6 @@ dist/
 .env.*
 !.env.example
 .venv/
+
+# E2E failure screenshots
+frontend/e2e/artifacts/

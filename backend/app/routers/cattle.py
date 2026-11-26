@@ -1,11 +1,14 @@
 import datetime
-from typing import List, Optional, Dict, Any
+import math
+from typing import List, Optional, Dict, Any, Set
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
 from app.security import get_current_admin, get_current_user_payload
-from app.timeutil import utcnow
+from app.timeutil import utcnow, local_today
 
 router = APIRouter(prefix="/cattle", tags=["Cattle Care & Reminders"])
 
@@ -286,6 +289,124 @@ REMINDER_TEMPLATES: List[Dict[str, Any]] = [
 ]
 
 # =====================================================================
+# Helpers: reminder status, safe responses, tag uniqueness
+# =====================================================================
+OPEN_REMINDER_STATUSES = ("upcoming", "due_soon", "overdue")
+CLOSED_REMINDER_STATUSES = ("completed", "cancelled")
+DUE_SOON_DAYS = 3
+TAG_TAKEN = "Tag number is already registered."
+
+
+def effective_reminder_status(reminder: models.CattleReminder, today: datetime.date) -> str:
+    """The real state of a reminder today. The stored status only records the lifecycle
+    (open / completed / cancelled); whether an open reminder is upcoming, due soon or overdue
+    depends on the date, so it is always computed, never read from the database."""
+    if reminder.status == "cancelled":
+        return "cancelled"
+    if reminder.status == "completed" or reminder.administered_date:
+        return "completed"
+    if reminder.due_date < today:
+        return "overdue"
+    if reminder.due_date <= today + datetime.timedelta(days=DUE_SOON_DAYS):
+        return "due_soon"
+    return "upcoming"
+
+
+def _parse_status_filter(raw: Optional[str]) -> Optional[Set[str]]:
+    """'upcoming', 'due_soon,overdue', 'open' (= any not completed/cancelled) or 'all'."""
+    if not raw or raw.strip().lower() == "all":
+        return None
+    wanted: Set[str] = set()
+    for part in raw.split(","):
+        part = part.strip().lower()
+        if not part:
+            continue
+        if part in ("open", "pending"):
+            wanted.update(OPEN_REMINDER_STATUSES)
+        elif part in OPEN_REMINDER_STATUSES + CLOSED_REMINDER_STATUSES:
+            wanted.add(part)
+        else:
+            raise HTTPException(status_code=422, detail=(
+                f"Unknown status_filter '{part}'. Use upcoming, due_soon, overdue, completed, cancelled or open."))
+    return wanted or None
+
+
+def _finite(value, default):
+    """Stored numbers that cannot be sent as JSON (NULL, NaN, Infinity from older data) -> default."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _append_note(existing: Optional[str], line: str) -> str:
+    return f"{existing}\n{line}" if existing else line
+
+
+def _reminder_response(reminder: models.CattleReminder, today: datetime.date) -> schemas.CattleReminderResponse:
+    resp = schemas.CattleReminderResponse.model_validate(reminder)
+    resp.status = effective_reminder_status(reminder, today)
+    cow = reminder.cattle
+    # Older rows may point at someone else's animal; never show another farmer's / cooperative's cow.
+    if cow and cow.cooperative_id == reminder.cooperative_id and cow.farmer_id == reminder.farmer_id:
+        resp.cattle_name = cow.name
+        resp.cattle_tag = cow.tag_number
+    else:
+        resp.cattle_id = None
+    if reminder.farmer:
+        resp.farmer_name = reminder.farmer.full_name
+    return resp
+
+
+def _cow_reminders(db: Session, cow: models.Cattle) -> List[models.CattleReminder]:
+    """Reminders of this animal, scoped to its cooperative and owner."""
+    return db.query(models.CattleReminder).filter(
+        models.CattleReminder.cattle_id == cow.id,
+        models.CattleReminder.cooperative_id == cow.cooperative_id,
+        models.CattleReminder.farmer_id == cow.farmer_id,
+    ).order_by(models.CattleReminder.due_date.asc(), models.CattleReminder.id.asc()).all()
+
+
+def _cattle_response(db: Session, cow: models.Cattle, today: datetime.date) -> schemas.CattleResponse:
+    """Built field by field so one animal with bad stored numbers cannot break the whole herd list."""
+    return schemas.CattleResponse(
+        id=cow.id,
+        cooperative_id=cow.cooperative_id,
+        farmer_id=cow.farmer_id,
+        farmer_name=cow.farmer.full_name if cow.farmer else None,
+        tag_number=cow.tag_number or "",
+        name=cow.name or "",
+        breed=cow.breed or "",
+        age_years=_finite(cow.age_years, None),
+        gender=cow.gender or "Female",
+        milking_status=cow.milking_status or "Milking",
+        daily_yield_estimate=_finite(cow.daily_yield_estimate, 0.0),
+        health_notes=cow.health_notes,
+        reminders=[_reminder_response(r, today) for r in _cow_reminders(db, cow)],
+        created_at=cow.created_at or utcnow(),
+    )
+
+
+def _tag_taken(db: Session, tag: str, exclude_id: Optional[int] = None) -> bool:
+    """Tags are unique across ALL cooperatives (database constraint), so check globally.
+    The answer never says which cooperative or farmer holds the tag."""
+    query = db.query(models.Cattle.id).filter(func.upper(models.Cattle.tag_number) == tag.upper())
+    if exclude_id is not None:
+        query = query.filter(models.Cattle.id != exclude_id)
+    return query.first() is not None
+
+
+def _commit_cattle(db: Session) -> None:
+    """Commit, turning a tag clash that slipped past the check (concurrent request) into a 400."""
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=TAG_TAKEN)
+
+
+# =====================================================================
 # Static Route Endpoints (Must be declared before dynamic /{cattle_id})
 # =====================================================================
 @router.get("/breeds", response_model=List[schemas.BreedAdvisoryResponse])
@@ -313,10 +434,16 @@ def get_reminders(
     payload: dict = Depends(get_current_user_payload),
     db: Session = Depends(get_db)
 ):
-    """Retrieves health and vaccination reminders with dynamic overdue status."""
+    """Retrieves health and vaccination reminders with their status computed for today.
+
+    status_filter matches the computed status (upcoming = due in more than 3 days, due_soon,
+    overdue, completed, cancelled); several can be given comma-separated, and "open" means any
+    reminder that is not completed or cancelled.
+    """
     coop_id = payload.get("cooperative_id")
     role = payload.get("role")
-    today = datetime.date.today()
+    today = local_today()
+    wanted = _parse_status_filter(status_filter)
 
     query = db.query(models.CattleReminder).filter(models.CattleReminder.cooperative_id == coop_id)
 
@@ -325,34 +452,12 @@ def get_reminders(
     elif farmer_id:
         query = query.filter(models.CattleReminder.farmer_id == farmer_id)
 
-    if status_filter:
-        query = query.filter(models.CattleReminder.status == status_filter)
-
-    reminders = query.order_by(models.CattleReminder.due_date.asc()).all()
-
-    result = []
-    for r in reminders:
-        # Dynamically compute status based on actual dates
-        if r.status not in ["completed", "cancelled"]:
-            if r.administered_date:
-                r.status = "completed"
-            elif r.due_date < today:
-                r.status = "overdue"
-            elif r.due_date <= today + datetime.timedelta(days=3):
-                r.status = "due_soon"
-            else:
-                r.status = "upcoming"
-            db.commit()
-
-        resp = schemas.CattleReminderResponse.model_validate(r)
-        if r.cattle:
-            resp.cattle_name = r.cattle.name
-            resp.cattle_tag = r.cattle.tag_number
-        if r.farmer:
-            resp.farmer_name = r.farmer.full_name
-        result.append(resp)
-
-    return result
+    reminders = query.order_by(models.CattleReminder.due_date.asc(), models.CattleReminder.id.asc()).all()
+    # Filter on the status computed for today, not the stored one (which may be days old).
+    return [
+        _reminder_response(r, today) for r in reminders
+        if wanted is None or effective_reminder_status(r, today) in wanted
+    ]
 
 @router.post("/reminders", response_model=schemas.CattleReminderResponse, status_code=status.HTTP_201_CREATED)
 def create_reminder(
@@ -368,23 +473,37 @@ def create_reminder(
     if not farmer:
         raise HTTPException(status_code=404, detail="Farmer not found in your cooperative.")
 
+    cow = None
+    if data.cattle_id is not None:
+        # The animal must exist in this cooperative AND belong to the farmer being reminded.
+        cow = db.query(models.Cattle).filter(
+            models.Cattle.id == data.cattle_id,
+            models.Cattle.cooperative_id == admin.cooperative_id
+        ).first()
+        if not cow:
+            raise HTTPException(status_code=404, detail="Cattle not found in your cooperative.")
+        if cow.farmer_id != farmer.id:
+            raise HTTPException(status_code=422, detail=(
+                f"Animal {cow.tag_number} is not registered to {farmer.full_name}. "
+                "Choose one of this farmer's animals, or leave the animal empty for a herd-wide reminder."))
+
     reminder = models.CattleReminder(
         cooperative_id=admin.cooperative_id,
-        farmer_id=data.farmer_id,
-        cattle_id=data.cattle_id,
-        title=data.title.strip(),
-        title_kn=data.title_kn.strip() if data.title_kn else None,
+        farmer_id=farmer.id,
+        cattle_id=cow.id if cow else None,
+        title=data.title,
+        title_kn=data.title_kn or None,
         care_type=data.care_type,
         due_date=data.due_date,
         status="upcoming",
-        guidance=data.guidance.strip() if data.guidance else None,
-        veterinarian_notes=data.veterinarian_notes.strip() if data.veterinarian_notes else None
+        guidance=data.guidance or None,
+        veterinarian_notes=data.veterinarian_notes or None
     )
     db.add(reminder)
     db.flush()
 
     # Create in-app notification for the farmer in-app
-    animal_str = f" for {reminder.cattle.name} ({reminder.cattle.tag_number})" if reminder.cattle else ""
+    animal_str = f" for {cow.name} ({cow.tag_number})" if cow else ""
     notif = models.Notification(
         cooperative_id=admin.cooperative_id,
         farmer_id=farmer.id,
@@ -397,13 +516,10 @@ def create_reminder(
     db.add(notif)
     db.commit()
     db.refresh(reminder)
+    return _reminder_response(reminder, local_today())
 
-    resp = schemas.CattleReminderResponse.model_validate(reminder)
-    if reminder.cattle:
-        resp.cattle_name = reminder.cattle.name
-        resp.cattle_tag = reminder.cattle.tag_number
-    resp.farmer_name = farmer.full_name
-    return resp
+# Fields a farmer may send when marking their own reminder done (veterinarian_notes = legacy name of note).
+FARMER_REMINDER_FIELDS = {"status", "administered_date", "note", "veterinarian_notes"}
 
 @router.put("/reminders/{reminder_id}", response_model=schemas.CattleReminderResponse)
 def update_reminder(
@@ -412,9 +528,15 @@ def update_reminder(
     payload: dict = Depends(get_current_user_payload),
     db: Session = Depends(get_db)
 ):
-    """Marks a reminder as completed or updates notes."""
+    """Records a reminder as done, cancels / reopens it, or updates the vet record.
+
+    Farmers may only mark their OWN reminder done (optionally with the date and a short note, which
+    is appended to the vet's notes). Everything else is the cooperative's veterinary record.
+    """
     coop_id = payload.get("cooperative_id")
     role = payload.get("role")
+    today = local_today()
+    sent = data.model_fields_set
 
     reminder = db.query(models.CattleReminder).filter(
         models.CattleReminder.id == reminder_id,
@@ -423,35 +545,53 @@ def update_reminder(
     if not reminder:
         raise HTTPException(status_code=404, detail="Reminder not found in your cooperative.")
 
-    if role == "farmer" and reminder.farmer_id != payload.get("user_id"):
-        raise HTTPException(status_code=403, detail="Access denied. You can only update your own reminders.")
+    if data.administered_date and data.administered_date > today:
+        raise HTTPException(status_code=422, detail="administered_date cannot be in the future.")
+    current = effective_reminder_status(reminder, today)
 
-    reminder.status = data.status
-    if data.administered_date:
-        reminder.administered_date = data.administered_date
-    elif data.status == "completed" and not reminder.administered_date:
-        reminder.administered_date = datetime.date.today()
-
-    if data.administered_by:
-        reminder.administered_by = data.administered_by
-    if data.next_due_date:
-        reminder.next_due_date = data.next_due_date
-    if data.guidance:
-        reminder.guidance = data.guidance
-    if data.veterinarian_notes:
-        reminder.veterinarian_notes = data.veterinarian_notes
+    if role == "farmer":
+        if reminder.farmer_id != payload.get("user_id"):
+            raise HTTPException(status_code=403, detail="Access denied. You can only update your own reminders.")
+        not_allowed = sorted(sent - FARMER_REMINDER_FIELDS)
+        if not_allowed:
+            raise HTTPException(status_code=403, detail=(
+                "Farmers can only mark a reminder as done and add a note; "
+                f"{', '.join(not_allowed)} can only be changed by the cooperative."))
+        if data.status != "completed":
+            raise HTTPException(status_code=403, detail=(
+                "Farmers can only mark a reminder as done. Ask the cooperative to reschedule or cancel it."))
+        if current == "cancelled":
+            raise HTTPException(status_code=409, detail="This reminder was cancelled by the cooperative.")
+        if current != "completed":
+            reminder.status = "completed"
+            reminder.administered_date = data.administered_date or reminder.administered_date or today
+        note = data.note or data.veterinarian_notes
+        if note:
+            reminder.veterinarian_notes = _append_note(reminder.veterinarian_notes, f"Farmer note ({today}): {note}")
+    else:
+        if data.status == "completed":
+            reminder.status = "completed"
+            reminder.administered_date = data.administered_date or reminder.administered_date or today
+        elif data.status == "cancelled":
+            reminder.status = "cancelled"
+        else:
+            # Reopen (or keep open): a stale administered_date would flip it straight back to completed.
+            if data.administered_date:
+                raise HTTPException(status_code=422, detail=(
+                    "administered_date can only be set when the reminder is completed."))
+            reminder.status = "upcoming"  # upcoming / due soon / overdue is computed from the due date
+            reminder.administered_date = None
+            reminder.administered_by = None
+        for field in ("administered_by", "next_due_date", "guidance", "veterinarian_notes"):
+            if field in sent:
+                setattr(reminder, field, getattr(data, field) or None)
+        if data.note:
+            reminder.veterinarian_notes = _append_note(reminder.veterinarian_notes, data.note)
 
     reminder.updated_at = utcnow()
     db.commit()
     db.refresh(reminder)
-
-    resp = schemas.CattleReminderResponse.model_validate(reminder)
-    if reminder.cattle:
-        resp.cattle_name = reminder.cattle.name
-        resp.cattle_tag = reminder.cattle.tag_number
-    if reminder.farmer:
-        resp.farmer_name = reminder.farmer.full_name
-    return resp
+    return _reminder_response(reminder, today)
 
 # =====================================================================
 # Cattle Profile Endpoints
@@ -485,17 +625,8 @@ def get_cattle_list(
         query = query.filter(models.Cattle.farmer_id == farmer_id)
 
     cattle_list = query.order_by(models.Cattle.name.asc()).all()
-
-    result = []
-    for c in cattle_list:
-        resp = schemas.CattleResponse.model_validate(c)
-        resp.farmer_name = c.farmer.full_name if c.farmer else None
-        # Include reminders
-        reminders = db.query(models.CattleReminder).filter(models.CattleReminder.cattle_id == c.id).all()
-        resp.reminders = [schemas.CattleReminderResponse.model_validate(r) for r in reminders]
-        result.append(resp)
-
-    return result
+    today = local_today()
+    return [_cattle_response(db, c, today) for c in cattle_list]
 
 @router.post("", response_model=schemas.CattleResponse, status_code=status.HTTP_201_CREATED)
 def create_cattle(
@@ -526,28 +657,24 @@ def create_cattle(
     if not farmer:
         raise HTTPException(status_code=404, detail="Farmer not found in this cooperative.")
 
-    tag = data.tag_number.strip().upper()
-    existing = db.query(models.Cattle).filter(
-        models.Cattle.cooperative_id == coop_id,
-        models.Cattle.tag_number == tag
-    ).first()
-    if existing:
-        raise HTTPException(status_code=400, detail=f"Cattle with tag '{tag}' already exists in your cooperative.")
+    tag = data.tag_number.upper()
+    if _tag_taken(db, tag):
+        raise HTTPException(status_code=400, detail=TAG_TAKEN)
 
     cattle = models.Cattle(
         cooperative_id=coop_id,
         farmer_id=target_farmer_id,
         tag_number=tag,
-        name=data.name.strip(),
-        breed=data.breed.strip(),
+        name=data.name,
+        breed=data.breed,
         age_years=data.age_years,
         gender=data.gender or "Female",
         milking_status=data.milking_status or "Milking",
         daily_yield_estimate=data.daily_yield_estimate or 0.0,
-        health_notes=data.health_notes
+        health_notes=data.health_notes or None
     )
     db.add(cattle)
-    db.commit()
+    _commit_cattle(db)
     db.refresh(cattle)
 
     # In-app notification for the farmer
@@ -562,11 +689,8 @@ def create_cattle(
     )
     db.add(notif)
     db.commit()
-
-    resp = schemas.CattleResponse.model_validate(cattle)
-    resp.farmer_name = farmer.full_name
-    resp.reminders = []
-    return resp
+    db.refresh(cattle)
+    return _cattle_response(db, cattle, local_today())
 
 @router.get("/{cattle_id}", response_model=schemas.CattleResponse)
 def get_single_cattle(
@@ -589,11 +713,7 @@ def get_single_cattle(
     if role == "farmer" and cattle.farmer_id != payload.get("user_id"):
         raise HTTPException(status_code=403, detail="Access denied. You can only view your own cattle.")
 
-    resp = schemas.CattleResponse.model_validate(cattle)
-    resp.farmer_name = cattle.farmer.full_name if cattle.farmer else None
-    reminders = db.query(models.CattleReminder).filter(models.CattleReminder.cattle_id == cattle.id).all()
-    resp.reminders = [schemas.CattleReminderResponse.model_validate(r) for r in reminders]
-    return resp
+    return _cattle_response(db, cattle, local_today())
 
 @router.put("/{cattle_id}", response_model=schemas.CattleResponse)
 def update_cattle(
@@ -620,40 +740,28 @@ def update_cattle(
     if role == "farmer" and cattle.farmer_id != payload.get("user_id"):
         raise HTTPException(status_code=403, detail="Access denied. You can only update your own cattle.")
 
-    if data.tag_number and data.tag_number.strip().upper() != cattle.tag_number:
-        new_tag = data.tag_number.strip().upper()
-        tag_clash = db.query(models.Cattle).filter(
-            models.Cattle.cooperative_id == coop_id,
-            models.Cattle.tag_number == new_tag,
-            models.Cattle.id != cattle.id
-        ).first()
-        if tag_clash:
-            raise HTTPException(status_code=400, detail=f"Tag number '{new_tag}' is already assigned to another animal.")
-        cattle.tag_number = new_tag
+    sent = data.model_fields_set
+    if data.tag_number is not None:
+        new_tag = data.tag_number.upper()
+        if new_tag != (cattle.tag_number or "").upper():
+            if _tag_taken(db, new_tag, exclude_id=cattle.id):
+                raise HTTPException(status_code=400, detail=TAG_TAKEN)
+            cattle.tag_number = new_tag
 
-    if data.name is not None:
-        cattle.name = data.name.strip()
-    if data.breed is not None:
-        cattle.breed = data.breed.strip()
-    if data.age_years is not None:
+    # Required fields: changed only when sent (null for them is rejected by the schema).
+    for field in ("name", "breed", "gender", "milking_status", "daily_yield_estimate"):
+        value = getattr(data, field)
+        if value is not None:
+            setattr(cattle, field, value)
+    # Optional fields: sending null (or "" for notes) clears them.
+    if "age_years" in sent:
         cattle.age_years = data.age_years
-    if data.gender is not None:
-        cattle.gender = data.gender
-    if data.milking_status is not None:
-        cattle.milking_status = data.milking_status
-    if data.daily_yield_estimate is not None:
-        cattle.daily_yield_estimate = data.daily_yield_estimate
-    if data.health_notes is not None:
-        cattle.health_notes = data.health_notes
+    if "health_notes" in sent:
+        cattle.health_notes = data.health_notes or None
 
-    db.commit()
+    _commit_cattle(db)
     db.refresh(cattle)
-
-    resp = schemas.CattleResponse.model_validate(cattle)
-    resp.farmer_name = cattle.farmer.full_name if cattle.farmer else None
-    reminders = db.query(models.CattleReminder).filter(models.CattleReminder.cattle_id == cattle.id).all()
-    resp.reminders = [schemas.CattleReminderResponse.model_validate(r) for r in reminders]
-    return resp
+    return _cattle_response(db, cattle, local_today())
 
 @router.delete("/{cattle_id}")
 def delete_cattle(
@@ -661,9 +769,15 @@ def delete_cattle(
     payload: dict = Depends(get_current_user_payload),
     db: Session = Depends(get_db)
 ):
-    """Safely removes a cattle profile and its reminders."""
+    """Removes a cattle profile.
+
+    Refused (409) while the cooperative still has open vaccination / health reminders for the animal.
+    Completed and cancelled reminders are kept as herd history (detached from the removed animal),
+    never deleted.
+    """
     coop_id = payload.get("cooperative_id")
     role = payload.get("role")
+    today = local_today()
 
     cattle = db.query(models.Cattle).filter(
         models.Cattle.id == cattle_id,
@@ -676,11 +790,25 @@ def delete_cattle(
     if role == "farmer" and cattle.farmer_id != payload.get("user_id"):
         raise HTTPException(status_code=403, detail="Access denied. You can only delete your own cattle.")
 
-    # Delete referencing reminders first
-    db.query(models.CattleReminder).filter(models.CattleReminder.cattle_id == cattle.id).delete()
+    name, tag = cattle.name, cattle.tag_number
+    reminders = db.query(models.CattleReminder).filter(models.CattleReminder.cattle_id == cattle.id).all()
+    still_open = [r for r in reminders if effective_reminder_status(r, today) not in CLOSED_REMINDER_STATUSES]
+    if still_open:
+        titles = ", ".join(sorted({r.title for r in still_open}))
+        who = "Ask the cooperative to complete or cancel" if role == "farmer" else "Complete or cancel"
+        raise HTTPException(status_code=409, detail=(
+            f"'{name}' ({tag}) has {len(still_open)} open veterinary reminder(s) scheduled by the cooperative "
+            f"({titles}). {who} them before removing this animal."))
+
+    for r in reminders:
+        r.cattle_id = None
+        r.veterinarian_notes = _append_note(
+            r.veterinarian_notes, f"Animal {name} ({tag}) was removed from the register on {today}.")
+    db.flush()
+    db.expire(cattle, ["reminders"])  # the delete cascade must not take the detached history with it
     db.delete(cattle)
     db.commit()
-    return {"message": f"Cattle '{cattle.name}' (Tag: {cattle.tag_number}) successfully removed."}
+    return {"message": f"Cattle '{name}' (Tag: {tag}) successfully removed."}
 
 @router.delete("/reminders/{reminder_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_reminder(

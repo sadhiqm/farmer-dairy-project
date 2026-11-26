@@ -1,0 +1,106 @@
+{
+  "columns": {
+    "admin_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "category": {
+      "default": "'cooperative_notice'",
+      "nullable": true,
+      "type": "VARCHAR(40)"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "delivery_status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "is_mock_delivery": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "message": {
+      "default": null,
+      "nullable": false,
+      "type": "TEXT"
+    },
+    "notes": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "recipient_count": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "sent_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "target_audience": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "target_farmer_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "target_locality": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(100)"
+    },
+    "title": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(200)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "admin_id"
+      ],
+      "references": "admin_users(id)"
+    },
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    }
+  ],
+  "indexes": {
+    "ix_sms_campaigns_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_sms_campaigns_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

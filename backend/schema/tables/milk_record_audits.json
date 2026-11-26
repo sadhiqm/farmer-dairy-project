@@ -1,0 +1,111 @@
+{
+  "columns": {
+    "admin_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "collection_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "corrected_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "new_amount": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(12, 2)"
+    },
+    "new_fat": {
+      "default": null,
+      "nullable": true,
+      "type": "FLOAT"
+    },
+    "new_quantity": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "new_rate": {
+      "default": null,
+      "nullable": true,
+      "type": "NUMERIC(12, 2)"
+    },
+    "new_snf": {
+      "default": null,
+      "nullable": true,
+      "type": "FLOAT"
+    },
+    "previous_amount": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(12, 2)"
+    },
+    "previous_fat": {
+      "default": null,
+      "nullable": true,
+      "type": "FLOAT"
+    },
+    "previous_quantity": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "previous_rate": {
+      "default": null,
+      "nullable": true,
+      "type": "NUMERIC(12, 2)"
+    },
+    "previous_snf": {
+      "default": null,
+      "nullable": true,
+      "type": "FLOAT"
+    },
+    "reason": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(255)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "admin_id"
+      ],
+      "references": "admin_users(id)"
+    },
+    {
+      "columns": [
+        "collection_id"
+      ],
+      "references": "milk_collections(id)"
+    }
+  ],
+  "indexes": {
+    "ix_milk_record_audits_collection_id": {
+      "columns": [
+        "collection_id"
+      ],
+      "unique": false
+    },
+    "ix_milk_record_audits_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

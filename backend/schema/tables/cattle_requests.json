@@ -1,0 +1,77 @@
+{
+  "columns": {
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "details": {
+      "default": null,
+      "nullable": false,
+      "type": "TEXT"
+    },
+    "farmer_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "request_type": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(50)"
+    },
+    "status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_cattle_requests_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_cattle_requests_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_cattle_requests_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

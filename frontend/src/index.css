@@ -253,6 +253,49 @@ input, select, textarea {
   outline: none;
 }
 
+/* Admin portal responsiveness.
+   Wide tables keep readable columns and scroll inside their card (every admin table sits in an
+   overflow-x wrapper); page titles, cards and modals tighten up on phones. */
+.admin-main table { min-width: 560px; }
+.admin-main img, .admin-main svg { max-width: 100%; }
+
+@media (max-width: 640px) {
+  .admin-main h1 { font-size: 1.3rem !important; line-height: 1.25; }
+  .admin-main h2 { font-size: 1.1rem !important; }
+  .admin-main .card { padding: 1rem !important; }
+  .modal-panel { padding: 1.1rem !important; max-height: 92vh !important; }
+}
+
+/* Stacked "card" tables on phones: add className="stack-table" and data-label on each <td>. */
+@media (max-width: 700px) {
+  .admin-main table.stack-table { min-width: 0; }
+  table.stack-table thead { display: none; }
+  table.stack-table, table.stack-table tbody, table.stack-table tr { display: block; width: 100%; }
+  table.stack-table tr {
+    border: 1px solid var(--border) !important;
+    border-radius: 10px;
+    padding: 0.35rem 0.15rem;
+    margin-bottom: 0.75rem;
+    background: var(--bg-card);
+  }
+  table.stack-table td {
+    display: flex !important;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.25rem 0.75rem;
+    padding: 0.35rem 0.6rem !important;
+    text-align: right;
+  }
+  table.stack-table td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--text-muted);
+    text-align: left;
+  }
+  table.stack-table td select { width: 100%; min-width: 0 !important; }
+}
+
 /* Animations */
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(6px); }

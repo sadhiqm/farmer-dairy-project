@@ -1,0 +1,71 @@
+{
+  "columns": {
+    "admin_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "changed_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "from_status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "note": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "settlement_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "to_status": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(30)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "admin_id"
+      ],
+      "references": "admin_users(id)"
+    },
+    {
+      "columns": [
+        "settlement_id"
+      ],
+      "references": "payment_settlements(id)"
+    }
+  ],
+  "indexes": {
+    "ix_settlement_status_history_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "ix_settlement_status_history_settlement_id": {
+      "columns": [
+        "settlement_id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

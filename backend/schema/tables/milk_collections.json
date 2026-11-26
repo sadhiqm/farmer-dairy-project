@@ -1,0 +1,174 @@
+{
+  "columns": {
+    "calculation_method": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "collection_date": {
+      "default": null,
+      "nullable": false,
+      "type": "DATE"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "correction_reason": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "farmer_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "fat_percentage": {
+      "default": null,
+      "nullable": true,
+      "type": "FLOAT"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "notes": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "payment_status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    },
+    "quantity_litres": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "rate_per_litre": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(12, 2)"
+    },
+    "rate_rule_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "record_status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    },
+    "recorded_by_admin_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "session": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(20)"
+    },
+    "settlement_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "snf_percentage": {
+      "default": null,
+      "nullable": true,
+      "type": "FLOAT"
+    },
+    "total_amount": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(12, 2)"
+    },
+    "updated_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    },
+    {
+      "columns": [
+        "rate_rule_id"
+      ],
+      "references": "milk_rate_rules(id)"
+    },
+    {
+      "columns": [
+        "recorded_by_admin_id"
+      ],
+      "references": "admin_users(id)"
+    }
+  ],
+  "indexes": {
+    "ix_milk_collections_collection_date": {
+      "columns": [
+        "collection_date"
+      ],
+      "unique": false
+    },
+    "ix_milk_collections_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_milk_collections_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_milk_collections_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "uq_milk_farmer_date_session": {
+      "columns": [
+        "farmer_id",
+        "collection_date",
+        "session"
+      ],
+      "unique": true
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": [
+    [
+      "collection_date",
+      "farmer_id",
+      "session"
+    ]
+  ]
+}

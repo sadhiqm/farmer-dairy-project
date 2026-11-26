@@ -1,0 +1,140 @@
+{
+  "columns": {
+    "administered_by": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(150)"
+    },
+    "administered_date": {
+      "default": null,
+      "nullable": true,
+      "type": "DATE"
+    },
+    "care_type": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(50)"
+    },
+    "cattle_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "due_date": {
+      "default": null,
+      "nullable": false,
+      "type": "DATE"
+    },
+    "farmer_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "guidance": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "next_due_date": {
+      "default": null,
+      "nullable": true,
+      "type": "DATE"
+    },
+    "status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    },
+    "title": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(200)"
+    },
+    "title_kn": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(250)"
+    },
+    "updated_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "veterinarian_notes": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cattle_id"
+      ],
+      "references": "cattle(id)"
+    },
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_cattle_reminders_cattle_id": {
+      "columns": [
+        "cattle_id"
+      ],
+      "unique": false
+    },
+    "ix_cattle_reminders_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_cattle_reminders_due_date": {
+      "columns": [
+        "due_date"
+      ],
+      "unique": false
+    },
+    "ix_cattle_reminders_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_cattle_reminders_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

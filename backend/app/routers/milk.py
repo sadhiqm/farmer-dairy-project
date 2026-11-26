@@ -1,13 +1,15 @@
 import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import case, func, or_
 from app.database import get_db
 from app import models, schemas
 from app.security import get_current_admin, get_current_user_payload
+from app.money import calc_amount, q2
 from app.routers.rates import compute_rate, resolve_rate_rule
-from app.timeutil import utcnow
+from app.timeutil import utcnow, local_today
 
 router = APIRouter(prefix="/milk", tags=["Milk Collection Management"])
 
@@ -69,6 +71,8 @@ def get_collections(
         query = query.filter(models.MilkCollection.session == session.lower())
     if record_status:
         query = query.filter(models.MilkCollection.record_status == record_status)
+    else:
+        query = query.filter(models.MilkCollection.record_status != "void")  # removed entries only on request
     if payment_status:
         query = query.filter(models.MilkCollection.payment_status == payment_status)
 
@@ -92,22 +96,32 @@ def get_collections(
 @router.get("/summary", response_model=schemas.MilkHistorySummaryResponse)
 def get_collections_summary(
     farmer_id: Optional[int] = None,
+    search: Optional[str] = None,
     start_date: Optional[datetime.date] = None,
     end_date: Optional[datetime.date] = None,
     session: Optional[str] = None,
+    payment_status: Optional[str] = None,
     payload: dict = Depends(get_current_user_payload),
     db: Session = Depends(get_db)
 ):
     """
     Returns aggregated summary totals (total litres, total milk value, morning/evening split)
-    directly computed from authorized database records.
+    directly computed from authorized database records. Accepts the same filters as GET /milk,
+    so the totals always describe exactly the listed records.
     """
     coop_id = payload.get("cooperative_id")
     role = payload.get("role")
 
-    query = db.query(models.MilkCollection).filter(
-        models.MilkCollection.cooperative_id == coop_id
+    query = db.query(models.MilkCollection).join(models.Farmer).filter(
+        models.MilkCollection.cooperative_id == coop_id,
+        models.MilkCollection.record_status != "void"
     )
+    if search and role != "farmer":
+        term = f"%{search.strip()}%"
+        query = query.filter(or_(models.Farmer.full_name.ilike(term), models.Farmer.farmer_uid.ilike(term),
+                                 models.Farmer.phone.ilike(term)))
+    if payment_status:
+        query = query.filter(models.MilkCollection.payment_status == payment_status)
 
     if role == "farmer":
         user_farmer_id = payload.get("user_id")
@@ -140,7 +154,7 @@ def get_collections_summary(
 
     return schemas.MilkHistorySummaryResponse(
         total_litres=round(total_litres, 1),
-        total_amount=round(total_amount, 2),
+        total_amount=q2(total_amount),
         total_records=total_records,
         morning_litres=round(morning_litres, 1),
         evening_litres=round(evening_litres, 1)
@@ -155,11 +169,12 @@ def get_today_collection_summary(
     """Returns today's morning and evening collection summary for dashboard."""
     coop_id = payload.get("cooperative_id")
     role = payload.get("role")
-    today = datetime.date.today()
+    today = local_today()
 
     query = db.query(models.MilkCollection).filter(
         models.MilkCollection.cooperative_id == coop_id,
-        models.MilkCollection.collection_date == today
+        models.MilkCollection.collection_date == today,
+        models.MilkCollection.record_status != "void"
     )
 
     if role == "farmer":
@@ -183,7 +198,7 @@ def get_today_collection_summary(
         "total_litres": round(total_litres, 1),
         "morning_litres": round(morning_litres, 1),
         "evening_litres": round(evening_litres, 1),
-        "total_amount": round(total_amount, 2),
+        "total_amount": q2(total_amount),
         "total_entries": total_entries
     }
 
@@ -230,17 +245,7 @@ def record_milk_collection(
     Records a new milk collection for a farmer with authoritative backend rate calculation,
     strict input validation, duplicate prevention, and instant farmer portal synchronization.
     """
-    # 1. Quantity validation
-    if data.quantity_litres <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Milk quantity must be greater than zero."
-        )
-    if data.quantity_litres > 1000.0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Milk quantity exceeds maximum single entry threshold (1000L)."
-        )
+    # 1. Quantity (0.1 - 1000 L) and fat/SNF ranges are validated by MilkCollectionCreate.
 
     # 2. Session validation
     norm_session = data.session.lower().strip()
@@ -251,25 +256,14 @@ def record_milk_collection(
         )
 
     # 3. Collection date validation (today or earlier)
-    if data.collection_date > datetime.date.today():
+    if data.collection_date > local_today():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Collection date cannot be in the future."
         )
 
-    # 4. Fat & SNF physical bounds validation
     fat = data.fat_percentage
     snf = data.snf_percentage
-    if fat is not None and (fat < 0.0 or fat > 20.0):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Fat percentage ({fat}%) is out of realistic physical bounds (0.0% - 20.0%)."
-        )
-    if snf is not None and (snf < 0.0 or snf > 20.0):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"SNF percentage ({snf}%) is out of realistic physical bounds (0.0% - 20.0%)."
-        )
 
     # 5. Verify farmer belongs to admin's cooperative
     farmer = db.query(models.Farmer).filter(
@@ -296,9 +290,17 @@ def record_milk_collection(
         models.MilkCollection.session == norm_session
     ).first()
 
-    replace_existing = bool(existing and (allow_duplicate or overwrite))
+    session_label = "Morning" if norm_session == "morning" else "Evening"
+    if existing and existing.payment_status in ("approved", "settled"):
+        # Say so straight away instead of offering an overwrite that can only fail.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(f"{farmer.full_name} already has a {session_label.lower()} record on {data.collection_date} "
+                    "and it is already billed, so it cannot be replaced. Cancel the bill first if it is wrong.")
+        )
+    # A removed (voided) entry frees its slot: the new entry simply takes its place.
+    replace_existing = bool(existing and (allow_duplicate or overwrite or existing.record_status == "void"))
     if existing and not replace_existing:
-        session_label = "Morning" if norm_session == "morning" else "Evening"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Duplicate entry: A record already exists for {farmer.full_name} on {data.collection_date} ({session_label} session). Duplicate attempts are prevented to protect ledger integrity."
@@ -312,14 +314,9 @@ def record_milk_collection(
 
     # Authoritative server-side calculation
     rate = compute_rate(rule, calc_fat, calc_snf)
-    amount = round(data.quantity_litres * rate, 2)
+    amount = calc_amount(data.quantity_litres, rate)
 
     if replace_existing:
-        if existing.payment_status in ("approved", "settled"):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This record is part of an approved/settled payment and cannot be overwritten."
-            )
         db.add(models.MilkRecordAudit(
             collection_id=existing.id,
             admin_id=admin.id,
@@ -333,7 +330,8 @@ def record_milk_collection(
             new_rate=rate,
             previous_amount=existing.total_amount,
             new_amount=amount,
-            reason="Confirmed overwrite of existing session record"
+            reason=("New entry in place of a removed one" if existing.record_status == "void"
+                    else "Confirmed overwrite of existing session record")
         ))
         existing.quantity_litres = data.quantity_litres
         existing.fat_percentage = fat
@@ -369,7 +367,15 @@ def record_milk_collection(
         )
         db.add(collection)
 
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # Someone saved the same farmer/date/session a moment ago (two clerks, or a double tap).
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Duplicate entry: A record was just saved for {farmer.full_name} on {data.collection_date} ({session_label} session). Refresh to see it."
+        )
 
     # 8. Automatic Farmer Notification for Synchronization
     session_kn = "ಬೆಳಿಗ್ಗೆ" if norm_session == "morning" else "ಸಂಜೆ"
@@ -413,12 +419,6 @@ def correct_milk_collection(
             detail="A specific correction reason is mandatory for audit trail compliance."
         )
 
-    if data.quantity_litres <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Corrected milk quantity must be greater than zero."
-        )
-
     collection = db.query(models.MilkCollection).filter(
         models.MilkCollection.id == collection_id,
         models.MilkCollection.cooperative_id == admin.cooperative_id
@@ -436,25 +436,22 @@ def correct_milk_collection(
             detail="This record is part of an approved/settled payment and can no longer be corrected."
         )
 
+    if collection.record_status == "void":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This entry was removed. Record the milk again as a new entry instead.")
+
     # Resolve rule for collection date
     rule = resolve_rate_rule(db, admin.cooperative_id, collection.collection_date)
 
-    fat = data.fat_percentage if data.fat_percentage is not None else (collection.fat_percentage or rule.base_fat)
-    snf = data.snf_percentage if data.snf_percentage is not None else (collection.snf_percentage or rule.base_snf)
-
-    if fat is not None and (fat < 0.0 or fat > 20.0):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Fat percentage ({fat}%) is out of realistic physical bounds."
-        )
-    if snf is not None and (snf < 0.0 or snf > 20.0):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"SNF percentage ({snf}%) is out of realistic physical bounds."
-        )
+    # A field left out of the correction keeps its recorded value (it is not erased), so the price
+    # cannot drift on a later correction.
+    stored_fat = data.fat_percentage if data.fat_percentage is not None else collection.fat_percentage
+    stored_snf = data.snf_percentage if data.snf_percentage is not None else collection.snf_percentage
+    fat = stored_fat if stored_fat is not None else rule.base_fat
+    snf = stored_snf if stored_snf is not None else rule.base_snf
 
     new_rate = compute_rate(rule, fat, snf)
-    new_amount = round(data.quantity_litres * new_rate, 2)
+    new_amount = calc_amount(data.quantity_litres, new_rate)
 
     # Record Audit Log
     audit = models.MilkRecordAudit(
@@ -463,9 +460,9 @@ def correct_milk_collection(
         previous_quantity=collection.quantity_litres,
         new_quantity=data.quantity_litres,
         previous_fat=collection.fat_percentage,
-        new_fat=data.fat_percentage,
+        new_fat=stored_fat,
         previous_snf=collection.snf_percentage,
-        new_snf=data.snf_percentage,
+        new_snf=stored_snf,
         previous_rate=collection.rate_per_litre,
         new_rate=new_rate,
         previous_amount=collection.total_amount,
@@ -476,8 +473,8 @@ def correct_milk_collection(
 
     # Apply changes
     collection.quantity_litres = data.quantity_litres
-    collection.fat_percentage = data.fat_percentage
-    collection.snf_percentage = data.snf_percentage
+    collection.fat_percentage = stored_fat
+    collection.snf_percentage = stored_snf
     collection.rate_per_litre = new_rate
     collection.total_amount = new_amount
     collection.rate_rule_id = rule.id
@@ -512,3 +509,60 @@ def correct_milk_collection(
     resp.farmer_uid = farmer.farmer_uid if farmer else None
     resp.audits = [schemas.MilkAuditResponse.model_validate(a) for a in collection.audits]
     return resp
+
+
+@router.post("/{collection_id}/void")
+def void_milk_collection(
+    collection_id: int,
+    data: schemas.MilkVoidRequest,
+    admin: models.AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    """Removes a wrong entry (wrong farmer, date or session) that has not been billed yet.
+
+    The row is kept as "void" with zero litres and zero value, and the original values stay in the
+    correction audit, so nothing disappears from the trail; the farmer/date/session slot is freed for
+    the correct entry. Billed or paid entries must be handled by cancelling the bill first.
+    """
+    collection = db.query(models.MilkCollection).filter(
+        models.MilkCollection.id == collection_id,
+        models.MilkCollection.cooperative_id == admin.cooperative_id
+    ).first()
+    if not collection:
+        raise HTTPException(status_code=404, detail="Milk collection record not found in your cooperative.")
+    if collection.record_status == "void":
+        raise HTTPException(status_code=409, detail="This entry was already removed.")
+    if collection.payment_status != "pending":
+        raise HTTPException(status_code=409, detail="This entry is already billed, so it cannot be removed. Cancel the bill first.")
+
+    reason = data.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(status_code=422, detail="Give a reason (at least 3 characters).")
+    db.add(models.MilkRecordAudit(
+        collection_id=collection.id, admin_id=admin.id,
+        previous_quantity=collection.quantity_litres, new_quantity=0.0,
+        previous_fat=collection.fat_percentage, new_fat=collection.fat_percentage,
+        previous_snf=collection.snf_percentage, new_snf=collection.snf_percentage,
+        previous_rate=collection.rate_per_litre, new_rate=collection.rate_per_litre,
+        previous_amount=collection.total_amount, new_amount=0,
+        reason=f"Removed: {reason}"[:255],
+    ))
+    litres = collection.quantity_litres
+    collection.quantity_litres = 0.0
+    collection.total_amount = 0
+    collection.record_status = "void"
+    collection.payment_status = "void"
+    collection.correction_reason = f"Removed: {reason}"[:255]
+    collection.updated_at = utcnow()
+
+    if collection.farmer:
+        session_en = collection.session.capitalize()
+        session_kn = "ಬೆಳಿಗ್ಗೆ" if collection.session == "morning" else "ಸಂಜೆ"
+        db.add(models.Notification(
+            cooperative_id=admin.cooperative_id, farmer_id=collection.farmer_id, category="milk",
+            title="Milk Entry Removed", title_kn="ಹಾಲು ದಾಖಲೆ ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+            message=f"The {litres:.1f}L entry for {collection.collection_date} ({session_en}) was removed. Reason: {reason}",
+            message_kn=f"{collection.collection_date} ({session_kn}) ರ {litres:.1f} ಲೀ ದಾಖಲೆಯನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ. ಕಾರಣ: {reason}",
+        ))
+    db.commit()
+    return {"message": f"Removed the {litres:.1f} L {collection.session} entry of {collection.collection_date}."}

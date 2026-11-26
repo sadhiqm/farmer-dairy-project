@@ -1,0 +1,87 @@
+{
+  "columns": {
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "email": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(150)"
+    },
+    "full_name": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(150)"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "is_active": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "password_hash": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(255)"
+    },
+    "role": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "username": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(100)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    }
+  ],
+  "indexes": {
+    "ix_admin_users_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_admin_users_email": {
+      "columns": [
+        "email"
+      ],
+      "unique": true
+    },
+    "ix_admin_users_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "ix_admin_users_username": {
+      "columns": [
+        "username"
+      ],
+      "unique": true
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

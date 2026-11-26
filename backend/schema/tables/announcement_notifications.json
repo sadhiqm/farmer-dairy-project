@@ -1,0 +1,62 @@
+{
+  "columns": {
+    "announcement_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "notification_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "announcement_id"
+      ],
+      "references": "announcements(id)"
+    },
+    {
+      "columns": [
+        "notification_id"
+      ],
+      "references": "notifications(id)"
+    }
+  ],
+  "indexes": {
+    "ix_announcement_notifications_announcement_id": {
+      "columns": [
+        "announcement_id"
+      ],
+      "unique": false
+    },
+    "ix_announcement_notifications_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "ix_announcement_notifications_notification_id": {
+      "columns": [
+        "notification_id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": [
+    [
+      "announcement_id",
+      "notification_id"
+    ]
+  ]
+}

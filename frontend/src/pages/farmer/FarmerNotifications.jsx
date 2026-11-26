@@ -1,8 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
-import { t } from '../../i18n';
-import { BellIcon, CheckCircleIcon, MilkIcon, CattleIcon, InfoIcon, SpeakerIcon } from '../../components/Icons';
+import { parseISODate } from '../../lib/dates';
+import {} from '../../i18n';
+import { BellIcon, MilkIcon, CattleIcon, InfoIcon, SpeakerIcon } from '../../components/Icons';
+
+// Scheme dates come as YYYY-MM-DD; show them as the same calendar day everywhere.
+const formatSchemeDate = (iso) => {
+  const d = parseISODate(iso);
+  return d ? d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : iso;
+};
+const isWebLink = (url) => /^https?:\/\//i.test(url || '');
 
 export function FarmerNotifications() {
   const { language } = useAuth();
@@ -31,17 +39,27 @@ export function FarmerNotifications() {
     fetchData();
   }, []);
 
-  
-const handleMarkAllRead = async () => {
-  try {
-    await api.markAllNotificationsRead();
-    setNotifications((prev) =>
-      prev.map((n) => ({ ...n, is_read: true }))
-    );
-  } catch (e) {
-    console.error(e);
-  }
-};
+  // The server keeps read state per farmer (also for cooperative-wide notices), so reload it
+  // instead of assuming every item is now read.
+  const handleMarkAllRead = async () => {
+    try {
+      await api.markAllNotificationsRead();
+      setNotifications(await api.getNotifications());
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleMarkRead = async (n) => {
+    if (n.is_read) return;
+    setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+    try {
+      await api.markNotificationRead(n.id);
+    } catch (e) {
+      console.error(e);
+      setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: false } : x)));
+    }
+  };
 
 
   const handleSpeakText = (title, body) => {
@@ -216,10 +234,10 @@ const handleMarkAllRead = async () => {
                       }}>
                         {badge.label}
                       </span>
-                      {scheme.expires_at && (
+                      {scheme.expiry_date && (
                         <span style={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600 }}>
                           {language === 'kn' ? 'ಅಂತಿಮ ದಿನಾಂಕ: ' : 'Valid until: '}
-                          {new Date(scheme.expires_at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
+                          {formatSchemeDate(scheme.expiry_date)}
                         </span>
                       )}
                     </div>
@@ -254,33 +272,8 @@ const handleMarkAllRead = async () => {
                     {content}
                   </p>
 
-                  {(scheme.eligibility_criteria || scheme.benefits) && (
-                    <div style={{
-                      marginTop: '0.85rem',
-                      padding: '0.75rem',
-                      backgroundColor: 'var(--bg-page)',
-                      borderRadius: 6,
-                      fontSize: '0.82rem',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.4rem'
-                    }}>
-                      {scheme.eligibility_criteria && (
-                        <div>
-                          <strong>{language === 'kn' ? 'ಅರ್ಹತೆ: ' : 'Eligibility: '}</strong>
-                          <span>{scheme.eligibility_criteria}</span>
-                        </div>
-                      )}
-                      {scheme.benefits && (
-                        <div>
-                          <strong>{language === 'kn' ? 'ಪ್ರಯೋಜನಗಳು: ' : 'Benefits: '}</strong>
-                          <span>{scheme.benefits}</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {(scheme.contact_person || scheme.reference_link) && (
+                  {/* Eligibility and benefits are part of the scheme content (see the admin scheme form). */}
+                  {(scheme.contact_info || isWebLink(scheme.official_link)) && (
                     <div style={{
                       marginTop: '0.75rem',
                       display: 'flex',
@@ -291,15 +284,15 @@ const handleMarkAllRead = async () => {
                       flexWrap: 'wrap',
                       gap: '0.5rem'
                     }}>
-                      {scheme.contact_person && (
+                      {scheme.contact_info && (
                         <span>
                           {language === 'kn' ? 'ಸಂಪರ್ಕ ಕಚೇರಿ: ' : 'Contact: '}
-                          <strong>{scheme.contact_person}</strong>
+                          <strong>{scheme.contact_info}</strong>
                         </span>
                       )}
-                      {scheme.reference_link && (
+                      {isWebLink(scheme.official_link) && (
                         <a
-                          href={scheme.reference_link}
+                          href={scheme.official_link}
                           target="_blank"
                           rel="noopener noreferrer"
                           style={{ color: 'var(--primary)', fontWeight: 700, textDecoration: 'underline' }}
@@ -329,7 +322,10 @@ const handleMarkAllRead = async () => {
               <div
                 key={n.id}
                 className="card"
+                onClick={() => handleMarkRead(n)}
+                title={n.is_read ? undefined : (language === 'kn' ? 'ಓದಿದೆ ಎಂದು ಗುರುತಿಸಲು ಒತ್ತಿ' : 'Tap to mark as read')}
                 style={{
+                  cursor: n.is_read ? 'default' : 'pointer',
                   padding: '1rem',
                   backgroundColor: n.is_read ? 'var(--bg-card)' : 'var(--primary-light)',
                   borderLeft: n.is_read ? '1px solid var(--border)' : '5px solid var(--primary)',

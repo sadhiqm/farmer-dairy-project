@@ -1,6 +1,7 @@
 """Regression tests for the issues found in the project review (requires seeded DB)."""
 import datetime
 import os
+import random
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -51,8 +52,9 @@ def test_settlement_flow_only_settles_linked_records_and_blocks_edits():
     h = _admin_headers()
     farmers = client.get("/api/farmers", headers=h).json()
     fid = farmers[1]["id"]
-    d_old = (datetime.date.today() - datetime.timedelta(days=700)).isoformat()
-    d_new = (datetime.date.today() - datetime.timedelta(days=699)).isoformat()
+    base = random.randint(3000, 30000)  # fresh far-past days each run (re-runnable on the same DB)
+    d_old = (datetime.date.today() - datetime.timedelta(days=base)).isoformat()
+    d_new = (datetime.date.today() - datetime.timedelta(days=base - 1)).isoformat()
 
     rec = client.post("/api/milk?allow_duplicate=true", headers=h, json={
         "farmer_id": fid, "collection_date": d_old, "session": "morning",
@@ -70,7 +72,7 @@ def test_settlement_flow_only_settles_linked_records_and_blocks_edits():
         "quantity_litres": 5, "fat_percentage": 4.0, "snf_percentage": 8.5})
     assert late.status_code == 201, late.text
 
-    done = client.put(f"/api/payments/{sid}", headers=h, json={"status": "completed"})
+    done = client.put(f"/api/payments/{sid}", headers=h, json={"status": "completed", "reference_no": "UTR20260001"})
     assert done.status_code == 200, done.text
     # Completing twice must be rejected (no duplicate notification / state change).
     assert client.put(f"/api/payments/{sid}", headers=h, json={"status": "completed"}).status_code == 409
@@ -105,6 +107,7 @@ def test_farmer_cannot_mark_other_farmers_notification_read():
 
 
 def test_csv_export_requires_auth_header():
+    client.cookies.clear()  # earlier logins in this module left a session cookie
     assert client.get("/api/reports/export/collections-csv").status_code == 401
     r = client.get("/api/reports/export/collections-csv", headers=_admin_headers())
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")

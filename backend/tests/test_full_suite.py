@@ -1,5 +1,6 @@
 import sys
 import os
+import random
 import datetime
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -30,7 +31,8 @@ def run_compliance_tests():
     farmers = client.get("/api/farmers", headers=admin_headers).json()
     farmer_1 = farmers[0] # Basavaraj Patil (DS-FARM-101)
     
-    unique_date = (datetime.date.today() - datetime.timedelta(days=400)).isoformat()
+    # A random far-past day per run, so re-running on the same database never collides
+    unique_date = (datetime.date.today() - datetime.timedelta(days=random.randint(3000, 30000))).isoformat()
     milk_entry = client.post("/api/milk?allow_duplicate=true", headers=admin_headers, json={
         "farmer_id": farmer_1["id"],
         "collection_date": unique_date,
@@ -93,7 +95,7 @@ def run_compliance_tests():
     settlement = client.post("/api/payments/settle", headers=admin_headers, json={
         "farmer_id": farmer_1["id"],
         "period_start": unique_date,
-        "period_end": datetime.date.today().isoformat(),
+        "period_end": unique_date,  # bill only this test's own record
         "payment_mode": "Direct Deposit"
     })
     assert settlement.status_code == 201

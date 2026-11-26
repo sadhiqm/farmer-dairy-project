@@ -1,13 +1,39 @@
 import datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+from app.timeutil import local_today
 from app.database import get_db
 from app import models, schemas
+from app.money import D, money_sum, q2
 from app.security import get_current_user_payload
 from app.pdf_service import generate_passbook_pdf
+from app.routers.payments import NOT_VOID, settled_paid_split
+from app.routers.reports import attachment_header
 
 router = APIRouter(prefix="/passbook", tags=["Digital E-Passbook"])
+
+MC = models.MilkCollection
+
+
+def _period_records(db: Session, farmer_id: int, start_date: datetime.date, end_date: datetime.date):
+    """The farmer's milk records in the period (voided entries left out), oldest first."""
+    return db.query(MC).filter(
+        MC.farmer_id == farmer_id,
+        MC.collection_date >= start_date,
+        MC.collection_date <= end_date,
+        NOT_VOID,
+    ).order_by(MC.collection_date.asc(), MC.session.asc()).all()
+
+
+def _paid_and_deductions(db: Session, farmer_id: int, start_date: datetime.date, end_date: datetime.date):
+    """(paid, deductions) for the farmer's settled milk in the period: paid is what completed bills
+    actually paid (allocated pro rata when a bill straddles the period), deductions the shortfall."""
+    split = settled_paid_split(db, MC.farmer_id == farmer_id, MC.collection_date >= start_date,
+                               MC.collection_date <= end_date)
+    return split.get(farmer_id, (0.0, 0.0))
+
 
 @router.get("", response_model=schemas.PassbookSummaryResponse)
 def get_passbook(
@@ -33,30 +59,40 @@ def get_passbook(
         raise HTTPException(status_code=404, detail="Farmer not found in your cooperative.")
 
     # Default to current month if dates not provided
-    today = datetime.date.today()
+    today = local_today()
     if not start_date:
         start_date = today.replace(day=1)
     if not end_date:
         end_date = today
 
-    records_query = db.query(models.MilkCollection).filter(
-        models.MilkCollection.farmer_id == farmer.id,
-        models.MilkCollection.collection_date >= start_date,
-        models.MilkCollection.collection_date <= end_date
-    ).order_by(models.MilkCollection.collection_date.asc(), models.MilkCollection.session.asc())
+    if start_date > end_date:
+        raise HTTPException(status_code=400, detail="Start date cannot be after end date.")
 
-    records = records_query.all()
+    records = _period_records(db, farmer.id, start_date, end_date)
 
-    total_litres = sum(r.quantity_litres for r in records)
-    total_amount = sum(r.total_amount for r in records)
-    paid_amount = sum(r.total_amount for r in records if r.payment_status == "settled")
-    pending_amount = total_amount - paid_amount
+    def _aggregate(*conditions):
+        """One SQL round-trip: litres, amount, avg fat/snf (voided entries excluded)."""
+        row = db.query(
+            func.coalesce(func.sum(MC.quantity_litres), 0.0),
+            func.coalesce(func.sum(MC.total_amount), 0.0),
+            func.coalesce(func.avg(MC.fat_percentage), 0.0),
+            func.coalesce(func.avg(MC.snf_percentage), 0.0),
+        ).filter(MC.farmer_id == farmer.id, NOT_VOID, *conditions).one()
+        return [float(x) for x in row]
 
-    valid_fats = [r.fat_percentage for r in records if r.fat_percentage is not None]
-    avg_fat = sum(valid_fats) / len(valid_fats) if valid_fats else 0.0
+    total_litres, total_amount, avg_fat, avg_snf = _aggregate(
+        MC.collection_date >= start_date, MC.collection_date <= end_date
+    )
+    # Paid = money the completed bills actually paid; a short payment's shortfall is reported as
+    # deductions, so total_earnings = paid + deductions + pending to the paisa.
+    paid_amount, deductions_amount = _paid_and_deductions(db, farmer.id, start_date, end_date)
+    pending_amount = q2(D(q2(total_amount)) - D(paid_amount) - D(deductions_amount))
 
-    valid_snfs = [r.snf_percentage for r in records if r.snf_percentage is not None]
-    avg_snf = sum(valid_snfs) / len(valid_snfs) if valid_snfs else 0.0
+    today_litres, today_earnings, _, _ = _aggregate(MC.collection_date == today)
+    month_start = today.replace(day=1)
+    month_litres, month_earnings, _, _ = _aggregate(
+        MC.collection_date >= month_start, MC.collection_date <= today
+    )
 
     coop = farmer.cooperative
 
@@ -68,24 +104,6 @@ def get_passbook(
         resp.audits = [schemas.MilkAuditResponse.model_validate(a) for a in r.audits]
         record_responses.append(resp)
 
-    # Daily (today) metrics
-    today_records = db.query(models.MilkCollection).filter(
-        models.MilkCollection.farmer_id == farmer.id,
-        models.MilkCollection.collection_date == today
-    ).all()
-    today_litres = sum(r.quantity_litres for r in today_records)
-    today_earnings = sum(r.total_amount for r in today_records)
-
-    # Monthly metrics (first of current month to today)
-    month_start = today.replace(day=1)
-    month_records = db.query(models.MilkCollection).filter(
-        models.MilkCollection.farmer_id == farmer.id,
-        models.MilkCollection.collection_date >= month_start,
-        models.MilkCollection.collection_date <= today
-    ).all()
-    month_litres = sum(r.quantity_litres for r in month_records)
-    month_earnings = sum(r.total_amount for r in month_records)
-
     return schemas.PassbookSummaryResponse(
         farmer_id=farmer.id,
         farmer_name=farmer.full_name,
@@ -95,13 +113,14 @@ def get_passbook(
         total_litres=round(total_litres, 1),
         avg_fat=round(avg_fat, 2),
         avg_snf=round(avg_snf, 2),
-        total_earnings=round(total_amount, 2),
-        paid_amount=round(paid_amount, 2),
-        pending_amount=round(pending_amount, 2),
+        total_earnings=q2(total_amount),
+        paid_amount=paid_amount,
+        deductions_amount=deductions_amount,
+        pending_amount=pending_amount,
         today_litres=round(today_litres, 1),
-        today_earnings=round(today_earnings, 2),
+        today_earnings=q2(today_earnings),
         month_litres=round(month_litres, 1),
-        month_earnings=round(month_earnings, 2),
+        month_earnings=q2(month_earnings),
         records=record_responses
     )
 
@@ -116,7 +135,7 @@ def download_passbook_pdf(
     """
     Generates and downloads an authorized digital e-passbook PDF statement for the requested period.
     Strictly enforces cooperative isolation and farmer data ownership.
-    Logs audit record of the statement generation.
+    Logs audit record of the statement generation (only once the PDF was built).
     """
     coop_id = payload.get("cooperative_id")
     role = payload.get("role")
@@ -137,7 +156,7 @@ def download_passbook_pdf(
     if not farmer:
         raise HTTPException(status_code=404, detail="Farmer profile not found in your cooperative.")
 
-    today = datetime.date.today()
+    today = local_today()
     if not start_date:
         start_date = today.replace(day=1)
     if not end_date:
@@ -147,29 +166,11 @@ def download_passbook_pdf(
     if start_date > end_date:
         raise HTTPException(status_code=400, detail="Start date cannot be after end date.")
 
-    records = db.query(models.MilkCollection).filter(
-        models.MilkCollection.farmer_id == farmer.id,
-        models.MilkCollection.collection_date >= start_date,
-        models.MilkCollection.collection_date <= end_date
-    ).order_by(models.MilkCollection.collection_date.asc(), models.MilkCollection.session.asc()).all()
+    records = _period_records(db, farmer.id, start_date, end_date)
+    paid_amount, deductions_amount = _paid_and_deductions(db, farmer.id, start_date, end_date)
 
     coop = farmer.cooperative
     reference_no = f"DS-PB-{coop.code}-{farmer.farmer_uid}-{start_date.strftime('%Y%m%d')}-{end_date.strftime('%Y%m%d')}"
-
-    # Log statement generation audit
-    audit = models.PassbookDownloadAudit(
-        cooperative_id=coop_id,
-        farmer_id=farmer.id,
-        requested_by_role=role or "farmer",
-        requested_by_id=payload.get("user_id") or 0,
-        period_start=start_date,
-        period_end=end_date,
-        record_count=len(records),
-        total_milk_value=sum(float(r.total_amount) for r in records),
-        reference_number=reference_no
-    )
-    db.add(audit)
-    db.commit()
 
     records_data = []
     for r in records:
@@ -205,15 +206,25 @@ def download_passbook_pdf(
         records=records_data,
         period_start=start_date.isoformat(),
         period_end=end_date.isoformat(),
-        reference_no=reference_no
+        reference_no=reference_no,
+        paid_amount=paid_amount,
+        deductions_amount=deductions_amount,
     )
+    headers = {"Content-Disposition": attachment_header(
+        f"DairySathi_Passbook_{farmer.farmer_uid}_{start_date}_{end_date}.pdf")}
 
-    filename = f"DairySathi_Passbook_{farmer.farmer_uid}_{start_date}_{end_date}.pdf"
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"'
-        }
-    )
+    # Log statement generation audit (after the statement exists, so failures leave no audit row)
+    db.add(models.PassbookDownloadAudit(
+        cooperative_id=coop_id,
+        farmer_id=farmer.id,
+        requested_by_role=role or "farmer",
+        requested_by_id=payload.get("user_id") or 0,
+        period_start=start_date,
+        period_end=end_date,
+        record_count=len(records),
+        total_milk_value=money_sum(r.total_amount for r in records),
+        reference_number=reference_no
+    ))
+    db.commit()
 
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)

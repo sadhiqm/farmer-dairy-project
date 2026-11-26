@@ -2,10 +2,18 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { t } from '../../i18n';
+import { MyPayments } from './passbook/MyPayments';
 import {
-  DownloadIcon, MilkIcon, SunIcon, MoonIcon,
-  AlertTriangleIcon, CheckCircleIcon, CalendarIcon, RefreshCwIcon
+  DownloadIcon,
+  MilkIcon,
+  SunIcon,
+  MoonIcon,
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  RefreshCwIcon
 } from '../../components/Icons';
+import { deductionAmount, formatINR } from '../../lib/paymentStatus';
+import { passbookPeriod } from './passbook/passbookUtils';
 
 export function FarmerPassbook() {
   const { user, language } = useAuth();
@@ -21,36 +29,12 @@ export function FarmerPassbook() {
   const [error, setError] = useState('');
   const [lastSynced, setLastSynced] = useState(() => new Date());
 
-  const getFilterDates = (filter) => {
-    const today = new Date();
-    let start = '';
-    let end = today.toISOString().split('T')[0];
-
-    if (filter === 'this_month') {
-      const pastMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-      start = pastMonth.toISOString().split('T')[0];
-    } else if (filter === 'prev_month') {
-      const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const prevMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0);
-      start = prevMonthStart.toISOString().split('T')[0];
-      end = prevMonthEnd.toISOString().split('T')[0];
-    } else if (filter === 'week') {
-      const pastWeek = new Date();
-      pastWeek.setDate(today.getDate() - 7);
-      start = pastWeek.toISOString().split('T')[0];
-    } else if (filter === 'custom') {
-      start = customStart || end;
-      end = customEnd || end;
-    }
-    return { start, end };
-  };
-
   const fetchPassbookData = useCallback(async (isBackground = false) => {
     if (!isBackground) setLoading(true);
     else setRefreshing(true);
     setError('');
 
-    const { start, end } = getFilterDates(filterType);
+    const { start, end } = passbookPeriod(filterType, customStart, customEnd);
 
     try {
       const data = await api.getPassbook({
@@ -94,12 +78,14 @@ export function FarmerPassbook() {
     };
   }, [fetchPassbookData]);
 
+  const deductions = deductionAmount(passbook);
+
   const handleDownloadPdf = async () => {
     setDownloading(true);
     setDownloadStatus('downloading');
     setDownloadErrorMsg('');
     try {
-      const { start, end } = getFilterDates(filterType);
+      const { start, end } = passbookPeriod(filterType, customStart, customEnd);
       await api.downloadPassbookPdf({ start_date: start, end_date: end });
       setDownloadStatus('success');
       setTimeout(() => setDownloadStatus('idle'), 6000);
@@ -331,7 +317,7 @@ export function FarmerPassbook() {
             <div className="card" style={{ padding: '0.85rem', backgroundColor: 'var(--primary-light)' }}>
               <div style={{ fontSize: '0.75rem', color: 'var(--primary)' }}>{t("gross_earnings", language)}</div>
               <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--primary)' }}>
-                ₹{passbook.total_earnings.toLocaleString()}
+                {formatINR(passbook.total_earnings)}
               </div>
               <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                 Calculated provisional value
@@ -342,7 +328,7 @@ export function FarmerPassbook() {
             <div className="card" style={{ padding: '0.85rem', backgroundColor: 'var(--status-settled-bg)' }}>
               <div style={{ fontSize: '0.75rem', color: 'var(--status-settled)' }}>{t("total_paid", language)}</div>
               <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--status-settled)' }}>
-                ₹{passbook.paid_amount.toLocaleString()}
+                {formatINR(passbook.paid_amount)}
               </div>
               <div style={{ fontSize: '0.72rem', color: 'var(--status-settled)' }}>
                 Confirmed bank settlements
@@ -353,12 +339,27 @@ export function FarmerPassbook() {
             <div className="card" style={{ padding: '0.85rem', backgroundColor: 'var(--status-pending-bg)' }}>
               <div style={{ fontSize: '0.75rem', color: 'var(--status-pending)' }}>{t("balance_due", language)}</div>
               <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--status-pending)' }}>
-                ₹{passbook.pending_amount.toLocaleString()}
+                {formatINR(passbook.pending_amount)}
               </div>
               <div style={{ fontSize: '0.72rem', color: 'var(--status-pending)' }}>
                 Pending payment disbursement
               </div>
             </div>
+
+            {/* Deductions / short payments (only when the server reports them) */}
+            {deductions !== null && (
+              <div className="card" style={{ padding: '0.85rem', backgroundColor: 'var(--status-overdue-bg)' }}>
+                <div style={{ fontSize: '0.75rem', color: 'var(--status-overdue)' }}>
+                  {language === 'kn' ? 'ಕಡಿತಗಳು' : 'Deductions'}
+                </div>
+                <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--status-overdue)' }}>
+                  {formatINR(deductions)}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--status-overdue)' }}>
+                  {language === 'kn' ? 'ಕಡಿಮೆ ಪಾವತಿ / ಕಡಿತ' : 'Short payments / deductions'}
+                </div>
+              </div>
+            )}
           </div>
 
           <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', padding: '0.2rem 0.4rem' }}>
@@ -380,6 +381,9 @@ export function FarmerPassbook() {
           </div>
         </div>
       )}
+
+      {/* Milk bills and their payment status; refreshes whenever the passbook does (20 s polling) */}
+      <MyPayments language={language} refreshKey={passbook} />
 
       {/* Milk Records List */}
       <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--primary)', marginBottom: '0.75rem' }}>

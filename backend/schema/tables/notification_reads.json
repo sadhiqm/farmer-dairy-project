@@ -1,0 +1,67 @@
+{
+  "columns": {
+    "farmer_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "notification_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "read_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    },
+    {
+      "columns": [
+        "notification_id"
+      ],
+      "references": "notifications(id)"
+    }
+  ],
+  "indexes": {
+    "ix_notification_reads_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_notification_reads_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "ix_notification_reads_notification_id": {
+      "columns": [
+        "notification_id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": [
+    [
+      "farmer_id",
+      "notification_id"
+    ]
+  ]
+}

@@ -30,6 +30,7 @@ const AdminPayments = named(() => import('./pages/admin/AdminPayments'), 'AdminP
 const AdminCattleCare = named(() => import('./pages/admin/AdminCattleCare'), 'AdminCattleCare');
 const AdminReports = named(() => import('./pages/admin/AdminReports'), 'AdminReports');
 const AdminSMSNotifications = named(() => import('./pages/admin/AdminSMSNotifications'), 'AdminSMSNotifications');
+const AdminUsers = named(() => import('./pages/admin/users/AdminUsers'), 'AdminUsers');
 
 function PageFallback() {
   return (
@@ -133,6 +134,7 @@ export function App() {
             <Route path="reports" element={<AdminReports />} />
             {/* LAST MENU ITEM: SMS Notifications */}
             <Route path="sms" element={<AdminSMSNotifications />} />
+            <Route path="users" element={<AdminUsers />} />
           </Route>
 
           {/* Catch-all redirect */}

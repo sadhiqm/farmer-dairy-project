@@ -3,9 +3,20 @@ import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { t } from '../../i18n';
 import {
-  AssistantIcon, SendIcon, MicIcon, SpeakerIcon,
-  ShieldCheckIcon, AlertTriangleIcon, InfoIcon
+  SendIcon,
+  MicIcon,
+  SpeakerIcon,
+  ShieldCheckIcon
 } from '../../components/Icons';
+
+// Same limit as the API (AssistantChatRequest in backend/app/schemas.py).
+export const MAX_QUESTION_CHARS = 1000;
+
+function tooLongMessage(language) {
+  return language === 'kn'
+    ? `ನಿಮ್ಮ ಪ್ರಶ್ನೆ ತುಂಬಾ ಉದ್ದವಾಗಿದೆ. ದಯವಿಟ್ಟು ${MAX_QUESTION_CHARS} ಅಕ್ಷರಗಳ ಒಳಗೆ ಚಿಕ್ಕದಾಗಿ ಕೇಳಿ.`
+    : `Your question is too long. Please keep it under ${MAX_QUESTION_CHARS} characters and ask one thing at a time.`;
+}
 
 export function FarmerAssistant() {
   const { user, language } = useAuth();
@@ -51,6 +62,17 @@ export function FarmerAssistant() {
   const handleSendMessage = async (textToSend = inputText) => {
     const trimmed = textToSend.trim();
     if (!trimmed || loading) return;
+    if (trimmed.length > MAX_QUESTION_CHARS) {
+      // Keep the typed text so the farmer can shorten it.
+      setMessages((prev) => [...prev, {
+        id: Date.now(),
+        sender: 'assistant',
+        text: tooLongMessage(language),
+        source: 'system',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      }]);
+      return;
+    }
 
     const userMsg = {
       id: Date.now(),
@@ -86,7 +108,11 @@ export function FarmerAssistant() {
       const errMsg = {
         id: Date.now() + 1,
         sender: 'assistant',
-        text: "Sorry, I could not process your query at this moment. Please reach out directly to your cooperative veterinary officer.",
+        text: err?.status === 422
+          ? tooLongMessage(language)
+          : (language === 'kn'
+            ? "ಕ್ಷಮಿಸಿ, ಈಗ ನಿಮ್ಮ ಪ್ರಶ್ನೆಗೆ ಉತ್ತರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸಹಕಾರ ಸಂಘದ ಪಶುವೈದ್ಯರನ್ನು ನೇರವಾಗಿ ಸಂಪರ್ಕಿಸಿ."
+            : "Sorry, I could not process your query at this moment. Please reach out directly to your cooperative veterinary officer."),
         source: 'system',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
@@ -183,7 +209,7 @@ export function FarmerAssistant() {
         <a
           href={`tel:${vetContact?.phone || user?.cooperative?.vet_phone || '9845123456'}`}
           className="btn btn-secondary touch-target"
-          style={{ minHeight: 38, padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
+          style={{ minHeight: 38, padding: '0.35rem 0.75rem', fontSize: '0.82rem', whiteSpace: 'nowrap', flexShrink: 0, marginLeft: '0.5rem' }}
         >
           {language === 'kn' ? 'ಕರೆ ಮಾಡಿ' : 'Call Vet'}
         </a>
@@ -211,7 +237,10 @@ export function FarmerAssistant() {
               fontWeight: 600,
               whiteSpace: 'nowrap',
               color: 'var(--text-main)',
-              minHeight: 36
+              minHeight: 36,
+              // Keep each chip at its natural width; the row scrolls horizontally instead of
+              // squeezing the chips (which made their text overflow and overlap).
+              flexShrink: 0
             }}
           >
             {s.text}
@@ -262,11 +291,12 @@ export function FarmerAssistant() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '0.5rem',
+                flexWrap: 'wrap',
                 marginTop: '0.25rem',
                 fontSize: '0.72rem',
                 color: 'var(--text-muted)'
               }}>
-                <span>{m.timestamp}</span>
+                <span style={{ whiteSpace: 'nowrap' }}>{m.timestamp}</span>
                 {!isUser && (
                   <>
                     <span>•</span>
@@ -360,6 +390,8 @@ export function FarmerAssistant() {
           className="form-input"
           placeholder={t("type_question", language)}
           value={inputText}
+          maxLength={MAX_QUESTION_CHARS}
+          aria-label="Type your question"
           onChange={(e) => setInputText(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
           style={{ flex: 1, minHeight: 48, borderRadius: 24, padding: '0.65rem 1.1rem' }}

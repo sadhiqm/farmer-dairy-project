@@ -1,0 +1,151 @@
+{
+  "columns": {
+    "base_fat": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "base_rate": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(10, 2)"
+    },
+    "base_snf": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "calculation_method": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(50)"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "created_by_admin_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "effective_date": {
+      "default": null,
+      "nullable": false,
+      "type": "DATE"
+    },
+    "effective_to": {
+      "default": null,
+      "nullable": true,
+      "type": "DATE"
+    },
+    "fat_rate_step": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(8, 4)"
+    },
+    "flat_rate": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(10, 2)"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "is_active": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "max_fat": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "max_rate": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(10, 2)"
+    },
+    "max_snf": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "min_fat": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "min_rate": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(10, 2)"
+    },
+    "min_snf": {
+      "default": null,
+      "nullable": false,
+      "type": "FLOAT"
+    },
+    "rule_name": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(100)"
+    },
+    "snf_rate_step": {
+      "default": null,
+      "nullable": false,
+      "type": "NUMERIC(8, 4)"
+    },
+    "updated_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "version": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(20)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "created_by_admin_id"
+      ],
+      "references": "admin_users(id)"
+    }
+  ],
+  "indexes": {
+    "ix_milk_rate_rules_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_milk_rate_rules_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

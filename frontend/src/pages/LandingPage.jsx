@@ -1,20 +1,34 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { t } from '../i18n';
-import { MilkIcon, UsersIcon, ShieldCheckIcon, AssistantIcon, DownloadIcon, SMSIcon, ArrowRightIcon } from '../components/Icons';
+import {} from '../i18n';
+import { MilkIcon, ShieldCheckIcon, AssistantIcon, DownloadIcon, SMSIcon, ArrowRightIcon } from '../components/Icons';
+
+// One-click demo logins (with the seeded demo credentials) exist only in development builds, or when
+// a deployment explicitly opts in with VITE_SHOW_DEMO_LOGINS=true (e.g. a public demo server).
+export function showDemoLogins(env = import.meta.env) {
+  return Boolean(env.DEV) || env.VITE_SHOW_DEMO_LOGINS === 'true';
+}
+
+// Written with the literal import.meta.env.* INSIDE each condition so Vite substitutes the values at
+// build time and the minifier drops the demo credentials from a production bundle entirely.
+const DEMO_LOGINS_ENABLED = Boolean(import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === 'true');
+const DEMO_ADMIN = (import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === 'true')
+  ? { cooperative_code: 'KMF-MLN-108', username_or_email: 'admin', password: 'admin123' }
+  : null;
+const DEMO_FARMER = (import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === 'true')
+  ? { cooperative_code: 'KMF-MLN-108', farmer_uid_or_phone: 'DS-FARM-101', pin: '1234' }
+  : null;
 
 export function LandingPage() {
   const { language, loginAdmin, loginFarmer } = useAuth();
+  const demoLogins = DEMO_LOGINS_ENABLED;
   const navigate = useNavigate();
 
   const handleQuickDemoAdmin = async () => {
+    if (!DEMO_ADMIN) return;
     try {
-      await loginAdmin({
-        cooperative_code: 'KMF-MLN-108',
-        username_or_email: 'admin',
-        password: 'admin123'
-      });
+      await loginAdmin(DEMO_ADMIN);
       navigate('/admin');
     } catch (e) {
       alert("Demo login error: " + e.message);
@@ -22,12 +36,9 @@ export function LandingPage() {
   };
 
   const handleQuickDemoFarmer = async () => {
+    if (!DEMO_FARMER) return;
     try {
-      await loginFarmer({
-        cooperative_code: 'KMF-MLN-108',
-        farmer_uid_or_phone: 'DS-FARM-101',
-        pin: '1234'
-      });
+      await loginFarmer(DEMO_FARMER);
       navigate('/farmer');
     } catch (e) {
       alert("Demo login error: " + e.message);
@@ -83,7 +94,7 @@ export function LandingPage() {
         {/* Portal Entry Cards */}
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))',
           gap: '1.5rem',
           textAlign: 'left',
           marginBottom: '2.5rem'
@@ -124,13 +135,15 @@ export function LandingPage() {
                 <span>{language === 'kn' ? 'ರೈತರ ಲಾಗಿನ್' : 'Farmer Log In'}</span>
                 <ArrowRightIcon size={18} />
               </Link>
-              <button
-                onClick={handleQuickDemoFarmer}
-                className="btn btn-outline"
-                style={{ width: '100%', fontSize: '0.82rem', minHeight: 38 }}
-              >
-                Demo Farmer (Basavaraj Patil)
-              </button>
+              {demoLogins && (
+                <button
+                  onClick={handleQuickDemoFarmer}
+                  className="btn btn-outline"
+                  style={{ width: '100%', fontSize: '0.82rem', minHeight: 38 }}
+                >
+                  Demo Farmer (Basavaraj Patil)
+                </button>
+              )}
             </div>
           </div>
 
@@ -170,13 +183,15 @@ export function LandingPage() {
                 <span>{language === 'kn' ? 'ನಿರ್ವಾಹಕ ಲಾಗಿನ್' : 'Cooperative Admin Log In'}</span>
                 <ArrowRightIcon size={18} />
               </Link>
-              <button
-                onClick={handleQuickDemoAdmin}
-                className="btn btn-outline"
-                style={{ width: '100%', fontSize: '0.82rem', minHeight: 38 }}
-              >
-                Demo Admin (Nandini Malnad Coop)
-              </button>
+              {demoLogins && (
+                <button
+                  onClick={handleQuickDemoAdmin}
+                  className="btn btn-outline"
+                  style={{ width: '100%', fontSize: '0.82rem', minHeight: 38 }}
+                >
+                  Demo Admin (Nandini Malnad Coop)
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -189,7 +204,7 @@ export function LandingPage() {
         </h3>
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))',
           gap: '1.25rem'
         }}>
           <div className="card">

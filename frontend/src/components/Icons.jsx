@@ -176,6 +176,16 @@ export function EditIcon({ size = 20, color = "currentColor", ...props }) {
   );
 }
 
+export function KeyIcon({ size = 20, color = "currentColor", ...props }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <circle cx="7.5" cy="15.5" r="5.5"></circle>
+      <path d="M21 2l-9.6 9.6"></path>
+      <path d="M15.5 7.5l3 3L22 7l-3-3"></path>
+    </svg>
+  );
+}
+
 export function SendIcon({ size = 20, color = "currentColor", ...props }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>

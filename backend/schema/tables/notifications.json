@@ -1,0 +1,92 @@
+{
+  "columns": {
+    "category": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "farmer_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "is_read": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "message": {
+      "default": null,
+      "nullable": false,
+      "type": "TEXT"
+    },
+    "message_kn": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "title": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(200)"
+    },
+    "title_kn": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(250)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_notifications_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_notifications_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_notifications_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

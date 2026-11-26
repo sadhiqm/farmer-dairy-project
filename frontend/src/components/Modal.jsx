@@ -39,7 +39,7 @@ export function Modal({ isOpen, onClose, title, children, maxWidth = 550 }) {
       aria-modal="true"
     >
       <div
-        className="card"
+        className="card modal-panel"
         style={{
           width: '100%',
           maxWidth,

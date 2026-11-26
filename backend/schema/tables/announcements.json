@@ -1,0 +1,137 @@
+{
+  "columns": {
+    "admin_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "category": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "contact_info": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(150)"
+    },
+    "content": {
+      "default": null,
+      "nullable": false,
+      "type": "TEXT"
+    },
+    "content_kn": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "expiry_date": {
+      "default": null,
+      "nullable": true,
+      "type": "DATE"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "is_published": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "official_link": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(255)"
+    },
+    "publish_date": {
+      "default": null,
+      "nullable": false,
+      "type": "DATE"
+    },
+    "sms_notify": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "target_audience": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "target_farmer_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "target_village": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(100)"
+    },
+    "title": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(200)"
+    },
+    "title_kn": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(250)"
+    },
+    "updated_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "admin_id"
+      ],
+      "references": "admin_users(id)"
+    },
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "target_farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_announcements_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_announcements_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

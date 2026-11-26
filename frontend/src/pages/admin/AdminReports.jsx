@@ -1,147 +1,142 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { api } from '../../services/api';
-import { DownloadIcon, TrendingUpIcon, CalendarIcon, CheckCircleIcon } from '../../components/Icons';
+import { RefreshCwIcon } from '../../components/Icons';
+import { DateRangeBar } from './reports/DateRangeBar';
+import { ReportSummaryCards } from './reports/ReportSummaryCards';
+import { FarmerReportTable } from './reports/FarmerReportTable';
+import { DailyReportTable } from './reports/DailyReportTable';
+import { CsvButton } from './reports/CsvButton';
+import { useReports, useDownloads } from './reports/useReports';
+import { presetRange, rangeError } from './reports/reportUtils';
+
+const TABS = [
+  { id: 'farmers', label: 'Farmer-wise report' },
+  { id: 'daily', label: 'Day-wise collections' },
+];
+
+const alertBox = {
+  background: 'var(--status-overdue-bg)', color: 'var(--status-overdue)', padding: '0.75rem 1rem',
+  borderRadius: 8, marginBottom: '1rem', fontSize: '0.9rem', fontWeight: 600,
+  display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', justifyContent: 'space-between',
+};
 
 export function AdminReports() {
-  const [summary, setSummary] = useState(null);
-  const [startDate, setStartDate] = useState(() => {
-    const d = new Date(); d.setDate(1);
-    return d.toISOString().split('T')[0];
-  });
-  const [endDate, setEndDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [loading, setLoading] = useState(true);
+  const [preset, setPreset] = useState('this_month');
+  const [range, setRange] = useState(() => presetRange('this_month'));
+  const [tab, setTab] = useState('farmers');
+  const invalid = rangeError(range.start, range.end);
+  const { loading, error, farmerReport, collectionReport, reload } = useReports(
+    invalid ? null : range.start, invalid ? null : range.end
+  );
+  const downloads = useDownloads();
+  const hasData = Boolean(farmerReport && collectionReport);
 
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const sum = await api.getDashboardSummary();
-        setSummary(sum);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadData();
-  }, []);
-
-  const [downloadError, setDownloadError] = useState('');
-
-  const handleDownloadCollectionsCsv = async () => {
-    setDownloadError('');
-    try {
-      await api.downloadCollectionsCsv(startDate, endDate);
-    } catch (e) {
-      setDownloadError(e.message || 'Failed to download CSV export.');
-    }
+  const choosePreset = (id) => {
+    setPreset(id);
+    if (id !== 'custom') setRange(presetRange(id));
   };
+
+  const csvProps = { downloads, csvDisabled: Boolean(invalid) };
 
   return (
     <div style={{ animation: 'fadeIn 0.2s ease' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
         <div>
           <h1 style={{ fontSize: '1.6rem', fontWeight: 800, color: 'var(--primary)' }}>
-            Cooperative Reports & Data Exports
+            Farmer & Milk Collection Reports
           </h1>
           <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-            Generate official audits, milk intake ledgers, and export CSVs for regulatory reporting
+            Farmer-wise supply and payments, day-wise intake, and CSV exports for any period
           </p>
         </div>
-
-        <button
-          onClick={handleDownloadCollectionsCsv}
-          className="btn btn-primary touch-target"
-        >
-          <DownloadIcon size={18} />
-          <span>Download Collections CSV</span>
-        </button>
+        <CsvButton
+          id="raw"
+          label="Raw collections CSV"
+          variant="btn-outline"
+          downloads={downloads}
+          disabled={Boolean(invalid)}
+          onDownload={() => api.downloadCollectionsCsv(range.start, range.end)}
+        />
       </div>
 
-      {downloadError && (
-        <div role="alert" style={{ background: '#fdecea', color: '#b71c1c', padding: '0.75rem 1rem', borderRadius: 8, marginBottom: '1rem', fontSize: '0.9rem' }}>
-          {downloadError}
+      {downloads.error && (
+        <div role="alert" style={alertBox}>
+          <span>{downloads.error}</span>
+          <button type="button" className="btn btn-outline" onClick={downloads.clearError} style={{ minHeight: 36, padding: '0.3rem 0.8rem', fontSize: '0.82rem' }}>
+            Dismiss
+          </button>
         </div>
       )}
 
-      {/* Date Range Selector Card */}
-      <div className="card" style={{ marginBottom: '1.5rem', padding: '1.25rem' }}>
-        <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.85rem' }}>
-          Report Date Range Selection
-        </h3>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', alignItems: 'flex-end' }}>
-          <div>
-            <label className="form-label">Period Start Date</label>
-            <input
-              type="date"
-              className="form-input"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="form-label">Period End Date</label>
-            <input
-              type="date"
-              className="form-input"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-          </div>
-          <div>
-            <button
-              onClick={handleDownloadCollectionsCsv}
-              className="btn btn-secondary touch-target"
-              style={{ width: '100%', minHeight: 48 }}
-            >
-              <DownloadIcon size={18} />
-              <span>Export Custom Range CSV</span>
-            </button>
+      <DateRangeBar
+        preset={preset}
+        range={range}
+        error={invalid}
+        loading={loading}
+        onPreset={choosePreset}
+        onCustomChange={setRange}
+      />
+
+      {invalid ? null : error ? (
+        <div className="card" role="alert" style={{ ...alertBox, marginBottom: '1.5rem' }}>
+          <span>Could not load reports: {error}</span>
+          <button type="button" className="btn btn-secondary touch-target" onClick={reload}>
+            <RefreshCwIcon size={16} />
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : !hasData ? (
+        <div className="card" aria-busy="true" style={{ textAlign: 'center', padding: '2.5rem 1rem', color: 'var(--text-muted)', marginBottom: '1.5rem' }}>
+          Loading reports…
+        </div>
+      ) : (
+        <div aria-busy={loading} style={{ opacity: loading ? 0.6 : 1, transition: 'opacity 0.15s ease' }}>
+          <ReportSummaryCards farmerTotals={farmerReport.totals || {}} collectionTotals={collectionReport.totals || {}} />
+
+          <div className="card" style={{ marginBottom: '1.5rem' }}>
+            <div role="group" aria-label="Report type" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', borderBottom: '1px solid var(--border)', marginBottom: '1rem' }}>
+              {TABS.map((t) => {
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setTab(t.id)}
+                    className="btn"
+                    style={{
+                      background: 'transparent', borderRadius: 0, minHeight: 44, padding: '0.5rem 0.9rem',
+                      borderBottom: `3px solid ${active ? 'var(--primary)' : 'transparent'}`,
+                      color: active ? 'var(--primary)' : 'var(--text-muted)', fontWeight: active ? 800 : 600,
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {tab === 'farmers' ? (
+              <FarmerReportTable
+                report={farmerReport}
+                onDownloadCsv={() => api.downloadFarmerReportCsv(range.start, range.end)}
+                {...csvProps}
+              />
+            ) : (
+              <DailyReportTable
+                report={collectionReport}
+                onDownloadCsv={() => api.downloadDailyReportCsv(range.start, range.end)}
+                {...csvProps}
+              />
+            )}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Performance Summary Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
-        <div className="card">
-          <h4 style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '0.4rem' }}>Monthly Milk Intake</h4>
-          <div style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--primary)' }}>
-            {summary?.monthly_collection?.total_litres || 0} L
-          </div>
-          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-            Daily Average: {summary?.monthly_collection?.avg_daily_litres} L/day
-          </div>
-        </div>
-
-        <div className="card">
-          <h4 style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '0.4rem' }}>Gross Milk Value (This Month)</h4>
-          <div style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--text-main)' }}>
-            ₹{summary?.monthly_collection?.total_amount?.toLocaleString() || 0}
-          </div>
-          <div style={{ fontSize: '0.85rem', color: 'var(--status-settled)', fontWeight: 600, marginTop: '0.2rem' }}>
-            Paid / Settled: ₹{summary?.financials?.completed_settlements?.toLocaleString() || 0}
-          </div>
-        </div>
-
-        <div className="card" style={{ borderLeft: '4px solid var(--status-pending)' }}>
-          <h4 style={{ fontSize: '0.9rem', color: 'var(--status-pending)', marginBottom: '0.4rem' }}>Outstanding Farmer Balance</h4>
-          <div style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--status-pending)' }}>
-            ₹{summary?.financials?.pending_amount?.toLocaleString() || 0}
-          </div>
-          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-            Awaiting bank batch approval
-          </div>
-        </div>
-      </div>
-
-      {/* Audit & Compliance Standards Notice */}
-      <div className="card" style={{ backgroundColor: 'var(--primary-light)', border: '1px solid var(--secondary)' }}>
-        <h4 style={{ fontWeight: 700, color: 'var(--primary)', marginBottom: '0.4rem' }}>
-          Dairy Cooperative Compliance & Multi-Tenant Audit Security
-        </h4>
-        <p style={{ fontSize: '0.88rem', color: 'var(--text-main)', lineHeight: 1.5 }}>
-          All exported reports strictly filter records by your authorized cooperative ID (<strong>{summary?.cooperative_code || 'KMF-MLN-108'}</strong>). Data across other cooperatives remains completely isolated at the database level. Digital e-passbook PDF statements generated by farmers strictly match these verified figures.
-        </p>
-      </div>
+      <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+        Reports and exports include only your cooperative's records. "Approved" amounts are billed in a settlement but not yet
+        disbursed; "Pending" amounts have not been billed yet. Farmer passbook statements use the same figures.
+      </p>
     </div>
   );
 }

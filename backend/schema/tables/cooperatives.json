@@ -1,0 +1,83 @@
+{
+  "columns": {
+    "address": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "code": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(50)"
+    },
+    "contact_email": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(100)"
+    },
+    "contact_phone": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(20)"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "district": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(100)"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "locality": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(100)"
+    },
+    "name": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(200)"
+    },
+    "state": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(100)"
+    },
+    "vet_contact_phone": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(20)"
+    },
+    "vet_doctor_name": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(150)"
+    }
+  },
+  "foreign_keys": [],
+  "indexes": {
+    "ix_cooperatives_code": {
+      "columns": [
+        "code"
+      ],
+      "unique": true
+    },
+    "ix_cooperatives_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

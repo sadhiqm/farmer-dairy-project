@@ -1,0 +1,160 @@
+{
+  "columns": {
+    "campaign_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "cooperative_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "created_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "error_message": {
+      "default": null,
+      "nullable": true,
+      "type": "TEXT"
+    },
+    "farmer_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "idempotency_key": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(100)"
+    },
+    "is_mock": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "max_retries": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "message_text": {
+      "default": null,
+      "nullable": false,
+      "type": "TEXT"
+    },
+    "phone_number": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(20)"
+    },
+    "provider_ref": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(100)"
+    },
+    "recipient_name": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(150)"
+    },
+    "retry_count": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "scheduled_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "sent_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "source_id": {
+      "default": null,
+      "nullable": true,
+      "type": "INTEGER"
+    },
+    "source_type": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(50)"
+    },
+    "status": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(30)"
+    },
+    "updated_at": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "campaign_id"
+      ],
+      "references": "sms_campaigns(id)"
+    },
+    {
+      "columns": [
+        "cooperative_id"
+      ],
+      "references": "cooperatives(id)"
+    },
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_sms_notification_jobs_campaign_id": {
+      "columns": [
+        "campaign_id"
+      ],
+      "unique": false
+    },
+    "ix_sms_notification_jobs_cooperative_id": {
+      "columns": [
+        "cooperative_id"
+      ],
+      "unique": false
+    },
+    "ix_sms_notification_jobs_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": false
+    },
+    "ix_sms_notification_jobs_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    },
+    "ix_sms_notification_jobs_idempotency_key": {
+      "columns": [
+        "idempotency_key"
+      ],
+      "unique": true
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

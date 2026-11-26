@@ -363,7 +363,71 @@ def seed_phase4_data_if_needed():
     finally:
         db.close()
 
+def seed_phase5_payment_workflow_if_needed():
+    """Demo bills in every open workflow state (pending payment, on hold, failed), built from
+    existing unbilled milk, so the Payments page and farmer passbook show the full workflow.
+    Idempotent: does nothing once any open bill exists."""
+    from app.money import money_sum
+    db = SessionLocal()
+    try:
+        coop = db.query(models.Cooperative).filter_by(code="KMF-MLN-108").first()
+        if not coop:
+            return
+        admin = db.query(models.AdminUser).filter_by(cooperative_id=coop.id).first()
+        open_bills = db.query(models.PaymentSettlement).filter(
+            models.PaymentSettlement.cooperative_id == coop.id,
+            models.PaymentSettlement.status.in_(["approved", "on_hold", "failed"])
+        ).count()
+        if open_bills:
+            return
+        print("Seeding Phase 5 payment workflow demo bills...")
+        cutoff = datetime.date.today() - datetime.timedelta(days=4)
+        plan = [
+            ("DS-FARM-102", None, None),
+            ("DS-FARM-103", "on_hold", "Bank account / IFSC details missing or incorrect"),
+            ("DS-FARM-105", "failed", "NEFT returned by bank: beneficiary name mismatch"),
+        ]
+        for uid, final_status, note in plan:
+            farmer = db.query(models.Farmer).filter_by(cooperative_id=coop.id, farmer_uid=uid).first()
+            if not farmer:
+                continue
+            records = db.query(models.MilkCollection).filter(
+                models.MilkCollection.farmer_id == farmer.id,
+                models.MilkCollection.payment_status == "pending",
+                models.MilkCollection.collection_date <= cutoff,
+            ).all()
+            if not records:
+                continue
+            amount = money_sum(r.total_amount for r in records)
+            start = min(r.collection_date for r in records)
+            end = max(r.collection_date for r in records)
+            bill = models.PaymentSettlement(
+                cooperative_id=coop.id, farmer_id=farmer.id, period_start=start, period_end=end,
+                total_litres=round(sum(r.quantity_litres for r in records), 1),
+                calculated_amount=amount, approved_amount=amount, paid_amount=0.0,
+                payment_mode="Direct Deposit", status="approved",
+            )
+            db.add(bill)
+            db.flush()
+            for r in records:
+                r.payment_status = "approved"
+                r.settlement_id = bill.id
+            db.add(models.SettlementStatusHistory(
+                settlement_id=bill.id, from_status=None, to_status="approved", admin_id=admin.id if admin else None,
+                note=f"Bill generated for {start} to {end} ({len(records)} collections)"))
+            if final_status:
+                bill.status = final_status
+                bill.status_note = note
+                db.add(models.SettlementStatusHistory(
+                    settlement_id=bill.id, from_status="approved", to_status=final_status,
+                    admin_id=admin.id if admin else None, note=note))
+        db.commit()
+    finally:
+        db.close()
+
+
 if __name__ == "__main__":
     seed_database()
     seed_phase4_data_if_needed()
+    seed_phase5_payment_workflow_if_needed()
 

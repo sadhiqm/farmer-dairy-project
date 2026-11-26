@@ -1,23 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
 import {
-  UsersIcon, SearchIcon, PlusIcon, EditIcon,
-  CattleIcon, CheckCircleIcon, AlertTriangleIcon, DownloadIcon
+  SearchIcon,
+  PlusIcon,
+  CattleIcon,
+  DownloadIcon
 } from '../../components/Icons';
 import { Modal } from '../../components/Modal';
+import { useAuth } from '../../context/AuthContext';
+import {
+  bankAccountError, firstError, generatePin, ifscError, mobileError, pinError,
+} from '../../lib/accountRules';
+import { monthRange, todayISO } from '../../lib/dates';
+import { FarmerAccountPanel } from './farmers/FarmerAccountPanel';
 
-// Random 4-digit PIN (crypto-backed) so new farmers never share a guessable default.
-function generatePin() {
-  const buf = new Uint32Array(1);
-  window.crypto.getRandomValues(buf);
-  return String(buf[0] % 10000).padStart(4, '0');
-}
+const STATUS_FILTERS = { active: true, inactive: false, all: undefined };
 
 export function AdminFarmers() {
+  const { user } = useAuth();
+  const isAdministrator = (user?.admin_role || 'admin') === 'admin';
   const [farmers, setFarmers] = useState([]);
   const [villages, setVillages] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedVillage, setSelectedVillage] = useState('');
+  const [statusFilter, setStatusFilter] = useState('active');
+  const [pageMessage, setPageMessage] = useState('');
   const [loading, setLoading] = useState(true);
 
   // Modal States
@@ -40,11 +47,8 @@ export function AdminFarmers() {
   const [formSuccess, setFormSuccess] = useState('');
 
   // Passbook Download State
-  const [statementStart, setStatementStart] = useState(() => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().split('T')[0];
-  });
-  const [statementEnd, setStatementEnd] = useState(() => new Date().toISOString().split('T')[0]);
+  const [statementStart, setStatementStart] = useState(() => monthRange(0).start);
+  const [statementEnd, setStatementEnd] = useState(() => todayISO());
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [passbookError, setPassbookError] = useState('');
   const [passbookSuccess, setPassbookSuccess] = useState('');
@@ -75,7 +79,8 @@ export function AdminFarmers() {
       const [list, vList] = await Promise.all([
         api.getFarmers({
           search: searchTerm,
-          village: selectedVillage || undefined
+          village: selectedVillage || undefined,
+          is_active: STATUS_FILTERS[statusFilter]
         }),
         api.getVillages()
       ]);
@@ -90,12 +95,41 @@ export function AdminFarmers() {
 
   useEffect(() => {
     loadFarmers();
-  }, [searchTerm, selectedVillage]);
+  }, [searchTerm, selectedVillage, statusFilter]);
+
+  // Account changes from the profile window: keep the month statistics, refresh the list.
+  const handleAccountChanged = (updated, message) => {
+    if (!updated) {
+      setSelectedFarmer(null);
+      setPageMessage(message || 'Farmer deleted.');
+    } else {
+      setSelectedFarmer((prev) => ({
+        ...prev, ...updated,
+        cattle_count: prev.cattle_count, total_litres_month: prev.total_litres_month, pending_payout: prev.pending_payout,
+      }));
+    }
+    loadFarmers();
+  };
 
   const handleCreateFarmer = async (e) => {
     e.preventDefault();
     setFormError('');
     setFormSuccess('');
+
+    const problem = firstError(
+      newFarmer.farmer_uid.trim() ? '' : 'Farmer UID is required.',
+      /\s/.test(newFarmer.farmer_uid.trim()) ? 'Farmer UID must not contain spaces.' : '',
+      newFarmer.full_name.trim() ? '' : 'Full name is required.',
+      mobileError(newFarmer.phone),
+      newFarmer.village.trim() ? '' : 'Village is required.',
+      bankAccountError(newFarmer.bank_account_no),
+      ifscError(newFarmer.ifsc_code),
+      pinError(newFarmer.initial_pin),
+    );
+    if (problem) {
+      setFormError(problem);
+      return;
+    }
 
     try {
       await api.createFarmer(newFarmer);
@@ -132,7 +166,7 @@ export function AdminFarmers() {
 
   return (
     <div style={{ animation: 'fadeIn 0.2s ease' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
         <div>
           <h1 style={{ fontSize: '1.6rem', fontWeight: 800, color: 'var(--primary)' }}>
             Registered Farmers Management
@@ -153,7 +187,7 @@ export function AdminFarmers() {
 
       {/* Filter and Search Bar */}
       <div className="card" style={{ marginBottom: '1.25rem', padding: '1rem' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '1rem' }}>
           {/* Search */}
           <div style={{ position: 'relative' }}>
             <span style={{ position: 'absolute', left: 12, top: 14, color: 'var(--text-muted)' }}>
@@ -182,8 +216,23 @@ export function AdminFarmers() {
               ))}
             </select>
           </div>
+
+          {/* Membership status */}
+          <div>
+            <select className="form-input" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Membership status">
+              <option value="active">Active members</option>
+              <option value="inactive">Deactivated members</option>
+              <option value="all">All members</option>
+            </select>
+          </div>
         </div>
       </div>
+
+      {pageMessage && (
+        <div style={{ padding: '0.85rem', backgroundColor: 'var(--status-settled-bg)', color: 'var(--status-settled)', borderRadius: 6, marginBottom: '1rem', fontWeight: 600 }}>
+          {pageMessage}
+        </div>
+      )}
 
       {/* Farmers Table */}
       <div className="card">
@@ -238,7 +287,7 @@ export function AdminFarmers() {
                         className="btn btn-outline touch-target"
                         style={{ minHeight: 34, padding: '0.3rem 0.65rem', fontSize: '0.78rem' }}
                       >
-                        Profile & Cattle
+                        Profile & Account
                       </button>
                     </td>
                   </tr>
@@ -402,7 +451,7 @@ export function AdminFarmers() {
           {farmerCattle.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: 220, overflowY: 'auto' }}>
               {farmerCattle.map((c) => (
-                <div key={c.id} style={{ padding: '0.65rem 0.85rem', backgroundColor: '#FFFFFF', border: '1px solid var(--border)', borderRadius: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div key={c.id} style={{ padding: '0.65rem 0.85rem', backgroundColor: '#FFFFFF', border: '1px solid var(--border)', borderRadius: 6, display: 'flex', flexWrap: 'wrap', gap: '0.75rem', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
                     <strong>{c.name}</strong> <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>({c.tag_number})</span>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Breed: {c.breed} | Age: {c.age_years} yrs</div>
@@ -467,6 +516,13 @@ export function AdminFarmers() {
               </button>
             </div>
           </div>
+
+          <FarmerAccountPanel
+            key={selectedFarmer.id}
+            farmer={selectedFarmer}
+            canDelete={isAdministrator}
+            onChanged={handleAccountChanged}
+          />
         </Modal>
       )}
     </div>

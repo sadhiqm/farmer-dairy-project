@@ -1,6 +1,7 @@
 import io
+from app.money import D, money_sum, q2
+from app.timeutil import local_now
 import datetime
-import math
 from typing import List, Dict, Any, Optional
 
 class SimplePDFBuilder:
@@ -106,13 +107,74 @@ class SimplePDFBuilder:
         return out.getvalue()
 
 
+# Approximate Helvetica / Helvetica-Bold advance widths (1/1000 em) for fitting text into columns.
+_W_NARROW = set("ijl.,:;'|!I ")
+_W_MID = set("frt()-/[]{}*\"")
+_W_WIDE = set("mwMW%@")
+
+
+def text_width(text: str, size: float, font: str = "F1") -> float:
+    units = 0
+    for ch in str(text):
+        if ch in _W_NARROW:
+            units += 278
+        elif ch in _W_MID:
+            units += 333
+        elif ch in _W_WIDE:
+            units += 889
+        elif ch.isupper():
+            units += 722
+        else:
+            units += 556
+    if font == "F2":
+        units *= 1.06
+    return units * size / 1000
+
+
+def wrap_text(text: str, max_w: float, size: float, font: str = "F1") -> List[str]:
+    """Greedy word wrap to max_w points. A word wider than a whole line is split by characters,
+    starting on the current line, so nothing is ever cut off."""
+    lines, line = [], ""
+    for word in str(text).split():
+        candidate = f"{line} {word}" if line else word
+        if text_width(candidate, size, font) <= max_w:
+            line = candidate
+            continue
+        if text_width(word, size, font) <= max_w:
+            lines.append(line)
+            line = word
+            continue
+        prefix = f"{line} " if line else ""
+        while word:
+            cut = len(word)
+            while cut > 0 and text_width(prefix + word[:cut], size, font) > max_w:
+                cut -= 1
+            if cut == 0:
+                if prefix:            # no room left on this line: start the word on a new one
+                    lines.append(prefix.rstrip())
+                    prefix = ""
+                    continue
+                cut = 1               # a single glyph wider than the line: place it anyway
+            chunk, word = prefix + word[:cut], word[cut:]
+            prefix = ""
+            if word:
+                lines.append(chunk)
+            else:
+                line = chunk
+    if line:
+        lines.append(line)
+    return lines
+
+
 def generate_passbook_pdf(
     cooperative: Dict[str, Any],
     farmer: Dict[str, Any],
     records: List[Dict[str, Any]],
     period_start: str,
     period_end: str,
-    reference_no: Optional[str] = None
+    reference_no: Optional[str] = None,
+    paid_amount: Optional[float] = None,
+    deductions_amount: Optional[float] = None,
 ) -> bytes:
     """
     Generates a standards-compliant multi-page printable digital E-Passbook PDF.
@@ -122,8 +184,13 @@ def generate_passbook_pdf(
     - Summary section: Morning Qty, Evening Qty, Total Qty, Total Milk Value, Sessions Count, Corrected Count
     - Exact word-for-word legal clarification on calculated milk value vs confirmed payment
     - Unique reference number, generation timestamp, and digital verification seal
+
+    paid_amount / deductions_amount: money actually paid for the settled records (from the
+    completed bills) and the short-payment shortfall. When omitted, settled records are taken as
+    paid in full. Voided records are left out.
     """
     pdf = SimplePDFBuilder()
+    records = [r for r in records if str(r.get("record_status") or "").lower() != "void"]
 
     # DairySathi Design Palette
     c_primary = (0.14, 0.36, 0.23)       # #245C3A Forest Green
@@ -150,8 +217,13 @@ def generate_passbook_pdf(
     total_litres = sum(float(r.get("quantity_litres", 0.0)) for r in records)
     morning_litres = sum(float(r.get("quantity_litres", 0.0)) for r in records if str(r.get("session", "")).lower() == "morning")
     evening_litres = sum(float(r.get("quantity_litres", 0.0)) for r in records if str(r.get("session", "")).lower() == "evening")
-    total_amount = sum(float(r.get("total_amount", 0.0)) for r in records)
-    paid_amount = sum(float(r.get("total_amount", 0.0)) for r in records if r.get("payment_status") == "settled")
+    total_amount = money_sum(r.get("total_amount", 0.0) for r in records)
+    settled_value = money_sum(r.get("total_amount", 0.0) for r in records if r.get("payment_status") == "settled")
+    paid_total = settled_value if paid_amount is None else q2(paid_amount)
+    deductions = (q2(deductions_amount) if deductions_amount is not None
+                  else q2(D(settled_value) - D(paid_total)))
+    approved_amount = money_sum(r.get("total_amount", 0.0) for r in records if r.get("payment_status") == "approved")
+    pending_amount = money_sum(r.get("total_amount", 0.0) for r in records if r.get("payment_status") not in ("settled", "approved"))
     session_count = len(records)
     corrected_count = sum(1 for r in records if r.get("record_status") == "corrected")
 
@@ -160,260 +232,242 @@ def generate_passbook_pdf(
     valid_snfs = [float(r["snf_percentage"]) for r in records if r.get("snf_percentage") is not None]
     avg_snf = sum(valid_snfs) / len(valid_snfs) if valid_snfs else 0.0
 
-    # Pagination Setup:
-    # Page 1 can display header banner, farmer card, metrics box, and up to 14 records.
-    # Continuation pages can display continuation banner and up to 30 records.
-    # Total pages estimated:
-    if len(records) <= 14:
-        total_pages = 1
-        page1_max_records = len(records)
-    else:
-        page1_max_records = 14
-        rem = len(records) - page1_max_records
-        total_pages = 1 + math.ceil(rem / 30)
+    # ------------------------------------------------------------------ layout geometry
+    # Points on an A4 page (origin bottom-left). Rows fill each page down to just above the
+    # footer; the totals/notice block goes on the last page when it fits, otherwise on its own page.
+    ROW_H = 16
+    ROWS_BOTTOM = 50          # lowest y a table row may reach (footer rule is at y=38)
+    PAGE1_TABLE_TOP = 552     # bottom edge of the table header bar on page 1
+    CONT_TABLE_TOP = 750      # ... on continuation pages
+    DEDUCTIONS_ROW_H = 16 if deductions else 0   # extra totals row, only when there is a short payment
+    SUMMARY_H = 144 + DEDUCTIONS_ROW_H  # totals rows + financial notice + verification seal
+    SUMMARY_PAGE_TOP = 762    # where the block starts when it needs a page of its own
 
-    # Helper function to render table headers
+    def rows_capacity(table_top):
+        return int((table_top - 2 - ROWS_BOTTOM) // ROW_H)
+
+    cap_first, cap_next = rows_capacity(PAGE1_TABLE_TOP), rows_capacity(CONT_TABLE_TOP)
+    pages = [records[:cap_first]]
+    remaining = records[cap_first:]
+    while remaining:
+        pages.append(remaining[:cap_next])
+        remaining = remaining[cap_next:]
+    last_top = PAGE1_TABLE_TOP if len(pages) == 1 else CONT_TABLE_TOP
+    last_rows_end = last_top - 2 - ROW_H * len(pages[-1]) - (28 if not records else 0)
+    summary_on_own_page = last_rows_end - 8 - SUMMARY_H < ROWS_BOTTOM - 4
+    total_pages = len(pages) + (1 if summary_on_own_page else 0)
+
+    # Status column = payment status of the record; corrected records are flagged "(Adj.)".
+    # (Previously this showed record_status first, so a settled record printed as "Recorded".)
+    def row_status(rec):
+        payment = str(rec.get("payment_status") or "pending").lower()
+        label, color = {
+            "settled": ("Settled", c_settled),
+            "approved": ("Approved", c_primary),
+        }.get(payment, ("Pending", c_pending))
+        if str(rec.get("record_status") or "").lower() == "corrected":
+            label += " (Adj.)"
+        return label, color
+
+    def text_fit(text, x, y, max_w, font="F1", size=8.5, rgb=c_dark, min_size=6.0):
+        """Draws text, shrinking it (down to min_size) and only then truncating, so it never
+        runs into the next column or off the page."""
+        text = str(text)
+        while size > min_size and text_width(text, size, font) > max_w:
+            size = round(size - 0.25, 2)
+        if text_width(text, size, font) > max_w:
+            while text and text_width(text + "...", size, font) > max_w:
+                text = text[:-1]
+            text += "..."
+        pdf.draw_text(text, x, y, font=font, size=size, rgb=rgb)
+
     def draw_table_headers(y_pos):
         pdf.draw_rect(35, y_pos, 525, 20, fill_rgb=c_primary)
         headers = [
-            ("Date", 42),
-            ("Session", 110),
-            ("Qty (L)", 165),
-            ("Fat %", 215),
-            ("SNF %", 260),
-            ("Rate/L", 305),
-            ("Milk Value (INR)", 365),
-            ("Status", 475)
+            ("Date", 42), ("Session", 110), ("Qty (L)", 165), ("Fat %", 215),
+            ("SNF %", 260), ("Rate/L", 305), ("Milk Value (INR)", 365), ("Status", 475),
         ]
         for title, x_pos in headers:
             pdf.draw_text(title, x_pos, y_pos + 6, font="F2", size=8, rgb=c_white)
         return y_pos - 2
 
-    # Helper for page footer
-    gen_time_str = datetime.datetime.now().strftime("%d-%b-%Y %H:%M:%S")
+    def draw_row(rec, i, y):
+        bg = c_cream if i % 2 == 0 else c_white
+        pdf.draw_rect(35, y - ROW_H, 525, ROW_H, fill_rgb=bg, stroke_rgb=c_border, line_width=0.5)
+        fat = rec.get("fat_percentage")
+        snf = rec.get("snf_percentage")
+        r_status, st_color = row_status(rec)
+        pdf.draw_text(str(rec.get("collection_date", "")), 42, y - 11, font="F1", size=8, rgb=c_dark)
+        pdf.draw_text(str(rec.get("session", "")).capitalize(), 110, y - 11, font="F1", size=8, rgb=c_dark)
+        pdf.draw_text(f"{float(rec.get('quantity_litres', 0.0)):.1f}", 165, y - 11, font="F2", size=8, rgb=c_dark)
+        pdf.draw_text(f"{float(fat):.1f}%" if fat is not None else "-", 215, y - 11, font="F1", size=8, rgb=c_dark)
+        pdf.draw_text(f"{float(snf):.1f}%" if snf is not None else "-", 260, y - 11, font="F1", size=8, rgb=c_dark)
+        text_fit(f"INR {float(rec.get('rate_per_litre', 0.0)):.2f}", 305, y - 11, 55, size=8)
+        text_fit(f"INR {float(rec.get('total_amount', 0.0)):,.2f}", 365, y - 11, 105, font="F2", size=8, rgb=c_primary)
+        text_fit(r_status, 475, y - 11, 82, font="F2", size=8, rgb=st_color)
+
+    gen_time_str = local_now().strftime("%d-%b-%Y %H:%M:%S")
+
     def draw_page_footer(current_page, max_pages):
         pdf.draw_line(35, 38, 560, 38, rgb=c_border, width=0.5)
-        pdf.draw_text(
-            f"Page {current_page} of {max_pages}  |  Ref: {reference_no}  |  Generated: {gen_time_str}",
-            40, 26, font="F1", size=7.5, rgb=c_gray
-        )
-        pdf.draw_text(
-            "DairySathi - Official Electronic Cooperative Statement",
-            370, 26, font="F1", size=7.5, rgb=c_gray
-        )
-
-    # ========================== PAGE 1 ==========================
-    # Top Banner
-    pdf.draw_rect(0, 735, 595, 107, fill_rgb=c_primary)
+        text_fit(f"Page {current_page} of {max_pages}  |  Ref: {reference_no}  |  Generated: {gen_time_str}",
+                 40, 26, 515, size=7.5, rgb=c_gray)
+        pdf.draw_text("DairySathi - Official Electronic Cooperative Statement", 40, 15, font="F1", size=7.5, rgb=c_gray)
 
     coop_name = cooperative.get("name", "Dairy Cooperative Society Ltd.")
     coop_locality = cooperative.get("locality", "Karnataka")
     coop_phone = cooperative.get("contact_phone", "080-12345678")
     coop_address = cooperative.get("address") or f"{coop_locality}, Karnataka"
-
-    pdf.draw_text("DAIRYSATHI MILK E-PASSBOOK", 40, 810, font="F2", size=17, rgb=c_white)
-    pdf.draw_text(f"{coop_name}  (Code: {coop_code})", 40, 790, font="F2", size=11, rgb=c_accent)
-    pdf.draw_text(f"Address: {coop_address}  |  Contact: {coop_phone}", 40, 773, font="F1", size=8.5, rgb=c_cream)
-    pdf.draw_text(f"Statement Reference: {reference_no}", 40, 758, font="F2", size=8.5, rgb=c_white)
-    pdf.draw_text(f"Statement Period: {period_start} to {period_end}", 40, 744, font="F1", size=8.5, rgb=c_accent)
-
-    # Farmer Information Card
-    pdf.draw_rect(35, 655, 525, 70, fill_rgb=c_cream, stroke_rgb=c_leaf, line_width=1.2)
     farmer_name = farmer.get("full_name", "Farmer")
     farmer_phone = farmer.get("phone", "N/A")
     farmer_village = farmer.get("village", "N/A")
     farmer_bank = farmer.get("bank_account_no", "N/A")
     farmer_ifsc = farmer.get("ifsc_code", "N/A")
 
-    pdf.draw_text("REGISTERED MEMBER PROFILE", 48, 710, font="F2", size=9, rgb=c_primary)
-    pdf.draw_text(f"Farmer Name: {farmer_name}", 48, 695, font="F2", size=9.5, rgb=c_dark)
-    pdf.draw_text(f"Farmer UID: {farmer_uid}", 48, 680, font="F1", size=8.5, rgb=c_dark)
-    pdf.draw_text(f"Village / Locality: {farmer_village}", 48, 665, font="F1", size=8.5, rgb=c_dark)
+    def draw_first_page_header():
+        pdf.draw_rect(0, 735, 595, 107, fill_rgb=c_primary)
+        pdf.draw_text("DAIRYSATHI MILK E-PASSBOOK", 40, 810, font="F2", size=17, rgb=c_white)
+        text_fit(f"{coop_name}  (Code: {coop_code})", 40, 790, 515, font="F2", size=11, rgb=c_accent)
+        text_fit(f"Address: {coop_address}  |  Contact: {coop_phone}", 40, 773, 515, size=8.5, rgb=c_cream)
+        text_fit(f"Statement Reference: {reference_no}", 40, 758, 515, font="F2", size=8.5, rgb=c_white)
+        pdf.draw_text(f"Statement Period: {period_start} to {period_end}", 40, 744, font="F1", size=8.5, rgb=c_accent)
 
-    pdf.draw_text(f"Registered Phone: {farmer_phone}", 270, 695, font="F1", size=8.5, rgb=c_dark)
-    pdf.draw_text(f"Bank Account: {farmer_bank}", 270, 680, font="F1", size=8.5, rgb=c_dark)
-    pdf.draw_text(f"IFSC Code: {farmer_ifsc}", 270, 665, font="F1", size=8.5, rgb=c_dark)
-
-    # Comprehensive Summary Metrics Section (6 cards)
-    card_y = 600
-    card_w = 83
-    card_gap = 5
-    card_h = 45
-
-    # 1. Total Litres
-    pdf.draw_rect(35, card_y, card_w, card_h, fill_rgb=c_white, stroke_rgb=c_border)
-    pdf.draw_text("TOTAL QTY", 40, card_y + 30, font="F1", size=6.5, rgb=c_gray)
-    pdf.draw_text(f"{total_litres:.1f} L", 40, card_y + 12, font="F2", size=10, rgb=c_primary)
-
-    # 2. Morning Qty
-    pdf.draw_rect(35 + card_w + card_gap, card_y, card_w, card_h, fill_rgb=c_white, stroke_rgb=c_border)
-    pdf.draw_text("MORNING QTY", 40 + card_w + card_gap, card_y + 30, font="F1", size=6.5, rgb=c_gray)
-    pdf.draw_text(f"{morning_litres:.1f} L", 40 + card_w + card_gap, card_y + 12, font="F2", size=9.5, rgb=c_dark)
-
-    # 3. Evening Qty
-    pdf.draw_rect(35 + (card_w + card_gap) * 2, card_y, card_w, card_h, fill_rgb=c_white, stroke_rgb=c_border)
-    pdf.draw_text("EVENING QTY", 40 + (card_w + card_gap) * 2, card_y + 30, font="F1", size=6.5, rgb=c_gray)
-    pdf.draw_text(f"{evening_litres:.1f} L", 40 + (card_w + card_gap) * 2, card_y + 12, font="F2", size=9.5, rgb=c_dark)
-
-    # 4. Avg Quality (Fat/SNF)
-    pdf.draw_rect(35 + (card_w + card_gap) * 3, card_y, card_w, card_h, fill_rgb=c_white, stroke_rgb=c_border)
-    pdf.draw_text("AVG FAT / SNF", 40 + (card_w + card_gap) * 3, card_y + 30, font="F1", size=6.5, rgb=c_gray)
-    pdf.draw_text(f"{avg_fat:.1f}% / {avg_snf:.1f}%", 40 + (card_w + card_gap) * 3, card_y + 12, font="F2", size=8.5, rgb=c_dark)
-
-    # 5. Sessions Recorded & Corrected
-    pdf.draw_rect(35 + (card_w + card_gap) * 4, card_y, card_w, card_h, fill_rgb=c_white, stroke_rgb=c_border)
-    pdf.draw_text("SESSIONS (ADJ)", 40 + (card_w + card_gap) * 4, card_y + 30, font="F1", size=6.5, rgb=c_gray)
-    pdf.draw_text(f"{session_count} ({corrected_count} adj)", 40 + (card_w + card_gap) * 4, card_y + 12, font="F2", size=9, rgb=c_dark)
-
-    # 6. Total Milk Value
-    pdf.draw_rect(35 + (card_w + card_gap) * 5, card_y, card_w + 3, card_h, fill_rgb=c_cream, stroke_rgb=c_leaf, line_width=1)
-    pdf.draw_text("GROSS VALUE", 40 + (card_w + card_gap) * 5, card_y + 30, font="F2", size=6.5, rgb=c_primary)
-    pdf.draw_text(f"INR {total_amount:,.2f}", 40 + (card_w + card_gap) * 5, card_y + 12, font="F2", size=9, rgb=c_primary)
-
-    # Table Header on Page 1
-    y = 565
-    pdf.draw_text("DETAILED COLLECTION & QUALITY INTAKE LOG", 35, y, font="F2", size=9.5, rgb=c_primary)
-    y -= 18
-    y = draw_table_headers(y)
-
-    page1_records = records[:page1_max_records]
-    for i, rec in enumerate(page1_records):
-        bg = c_cream if i % 2 == 0 else c_white
-        pdf.draw_rect(35, y - 16, 525, 16, fill_rgb=bg, stroke_rgb=c_border, line_width=0.5)
-
-        r_date = str(rec.get("collection_date", ""))
-        r_sess = str(rec.get("session", "")).capitalize()
-        r_qty = f"{float(rec.get('quantity_litres', 0.0)):.1f}"
-        fat = rec.get("fat_percentage")
-        r_fat = f"{float(fat):.1f}%" if fat is not None else "-"
-        snf = rec.get("snf_percentage")
-        r_snf = f"{float(snf):.1f}%" if snf is not None else "-"
-        r_rate = f"INR {float(rec.get('rate_per_litre', 0.0)):.2f}"
-        r_amt = f"INR {float(rec.get('total_amount', 0.0)):,.2f}"
-        
-        status_raw = str(rec.get("record_status") or rec.get("payment_status") or "recorded").lower()
-        if status_raw == "corrected":
-            r_status = "Corrected"
-            st_color = c_corrected
-        elif status_raw == "settled":
-            r_status = "Settled"
-            st_color = c_settled
+        # Farmer information card (two columns of 210pt each)
+        pdf.draw_rect(35, 655, 525, 70, fill_rgb=c_cream, stroke_rgb=c_leaf, line_width=1.2)
+        pdf.draw_text("REGISTERED MEMBER PROFILE", 48, 710, font="F2", size=9, rgb=c_primary)
+        # The farmer's name is never truncated: if it does not fit one line at a readable size it
+        # wraps onto as many lines as needed (left column is 270pt wide, right column starts at
+        # x=330), shrinking the font only when the wrapped name, UID and village would otherwise
+        # run below the card (village baseline >= NAME_FLOOR). Any name up to the 150-character
+        # limit fits; only longer ones could ever end in "...".
+        name_line = f"Farmer Name: {farmer_name}"
+        if text_width(name_line, 8.5, "F2") <= 270:
+            text_fit(name_line, 48, 695, 270, font="F2", size=9.5)
+            uid_y, village_y = 680, 665
         else:
-            r_status = "Recorded"
-            st_color = c_dark
+            NAME_FLOOR, MIN_NAME_SIZE = 659, 5.5
+            size = 8.5
+            while True:
+                lines = wrap_text(name_line, 270, size, "F2")
+                top = 697 + 2 * (8.5 - size)   # smaller text may start closer to the card title
+                step = size + 1.5              # 697/687 at 8.5pt: the original two-line layout
+                uid_y = top - step * (len(lines) - 1) - 11
+                if uid_y - 11 >= NAME_FLOOR or size <= MIN_NAME_SIZE:
+                    break
+                size = round(size - 0.25, 2)
+            max_lines = int((top - 22 - NAME_FLOOR) // step) + 1
+            if len(lines) > max_lines:
+                lines = lines[:max_lines]
+                while lines[-1] and text_width(lines[-1] + "...", size, "F2") > 270:
+                    lines[-1] = lines[-1][:-1]
+                lines[-1] += "..."
+            for i, line in enumerate(lines):
+                pdf.draw_text(line, 48, top - step * i, font="F2", size=size, rgb=c_dark)
+            uid_y = top - step * (len(lines) - 1) - 11
+            village_y = uid_y - 11
+        text_fit(f"Farmer UID: {farmer_uid}", 48, uid_y, 270)
+        text_fit(f"Village / Locality: {farmer_village}", 48, village_y, 270)
+        text_fit(f"Registered Phone: {farmer_phone}", 330, 695, 222)
+        text_fit(f"Bank Account: {farmer_bank}", 330, 680, 222)
+        text_fit(f"IFSC Code: {farmer_ifsc}", 330, 665, 222)
 
-        pdf.draw_text(r_date, 42, y - 11, font="F1", size=8, rgb=c_dark)
-        pdf.draw_text(r_sess, 110, y - 11, font="F1", size=8, rgb=c_dark)
-        pdf.draw_text(r_qty, 165, y - 11, font="F2", size=8, rgb=c_dark)
-        pdf.draw_text(r_fat, 215, y - 11, font="F1", size=8, rgb=c_dark)
-        pdf.draw_text(r_snf, 260, y - 11, font="F1", size=8, rgb=c_dark)
-        pdf.draw_text(r_rate, 305, y - 11, font="F1", size=8, rgb=c_dark)
-        pdf.draw_text(r_amt, 365, y - 11, font="F2", size=8, rgb=c_primary)
-        pdf.draw_text(r_status, 475, y - 11, font="F2", size=8, rgb=st_color)
+        # Six summary cards
+        card_y, card_w, card_gap, card_h = 600, 83, 5, 45
+        cards = [
+            ("TOTAL QTY", f"{total_litres:.1f} L", c_primary, 10),
+            ("MORNING QTY", f"{morning_litres:.1f} L", c_dark, 9.5),
+            ("EVENING QTY", f"{evening_litres:.1f} L", c_dark, 9.5),
+            ("AVG FAT / SNF", f"{avg_fat:.1f}% / {avg_snf:.1f}%", c_dark, 8.5),
+            ("SESSIONS (ADJ)", f"{session_count} ({corrected_count} adj)", c_dark, 9),
+            ("GROSS VALUE", f"INR {total_amount:,.2f}", c_primary, 9),
+        ]
+        for i, (label, value, color, size) in enumerate(cards):
+            x = 35 + (card_w + card_gap) * i
+            last = i == len(cards) - 1
+            pdf.draw_rect(x, card_y, card_w + (3 if last else 0), card_h,
+                          fill_rgb=c_cream if last else c_white, stroke_rgb=c_leaf if last else c_border, line_width=1)
+            pdf.draw_text(label, x + 5, card_y + 30, font="F2" if last else "F1", size=6.5, rgb=c_primary if last else c_gray)
+            text_fit(value, x + 5, card_y + 12, card_w - 8, font="F2", size=size, rgb=color)
 
-        y -= 16
+        # Section title sits in the gap between the cards (bottom y=600) and the table header bar
+        # (top y=572); it used to be drawn at y=565 and the header bar painted over it.
+        pdf.draw_text("DETAILED COLLECTION & QUALITY INTAKE LOG", 35, 580, font="F2", size=9.5, rgb=c_primary)
 
-    if not records:
-        pdf.draw_rect(35, y - 28, 525, 28, fill_rgb=c_white, stroke_rgb=c_border)
-        pdf.draw_text("No milk collection records found for this farmer in the selected statement period.", 95, y - 17, font="F1", size=8.5, rgb=c_gray)
-        y -= 28
+    def draw_continuation_header():
+        pdf.draw_rect(0, 775, 595, 67, fill_rgb=c_primary)
+        pdf.draw_text("DAIRYSATHI MILK E-PASSBOOK (CONTINUATION SHEET)", 40, 818, font="F2", size=13, rgb=c_white)
+        subtitle = f"{coop_name}  |  Farmer: {farmer_name} ({farmer_uid})"
+        if text_width(subtitle, 8, "F1") > 515:  # both names long: the farmer matters most on this sheet
+            subtitle = f"Farmer: {farmer_name} ({farmer_uid})"
+        text_fit(subtitle, 40, 800, 515, size=9.5, rgb=c_accent)
+        text_fit(f"Statement Ref: {reference_no}  |  Period: {period_start} to {period_end}", 40, 786, 515, size=8, rgb=c_cream)
 
-    # Helper function for rendering the final Totals and Certification Box
     def draw_final_summary_and_notice(cur_y):
-        # Totals Row
+        # Totals rows
         pdf.draw_rect(35, cur_y - 18, 525, 18, fill_rgb=c_cream, stroke_rgb=c_leaf, line_width=1)
-        pdf.draw_text(f"PERIOD TOTAL: {total_litres:.1f} L (Morn: {morning_litres:.1f}L | Eve: {evening_litres:.1f}L)", 42, cur_y - 13, font="F2", size=8, rgb=c_primary)
-        pdf.draw_text(f"Total Milk Value: INR {total_amount:,.2f}", 340, cur_y - 13, font="F2", size=8.5, rgb=c_primary)
-        pdf.draw_text(f"Paid: INR {paid_amount:,.2f}", 485, cur_y - 13, font="F2", size=8, rgb=c_settled)
-        cur_y -= 26
+        text_fit(f"PERIOD TOTAL: {total_litres:.1f} L (Morn: {morning_litres:.1f}L | Eve: {evening_litres:.1f}L)",
+                 42, cur_y - 13, 290, font="F2", size=8, rgb=c_primary)
+        text_fit(f"Total Milk Value: INR {total_amount:,.2f}", 340, cur_y - 13, 215, font="F2", size=8.5, rgb=c_primary)
+        cur_y -= 18
+        pdf.draw_rect(35, cur_y - 16, 525, 16, fill_rgb=c_white, stroke_rgb=c_leaf, line_width=0.8)
+        text_fit(f"Paid (settled): INR {paid_total:,.2f}", 42, cur_y - 11, 165, font="F2", size=8, rgb=c_settled)
+        text_fit(f"Approved, awaiting payment: INR {approved_amount:,.2f}", 215, cur_y - 11, 198, font="F2", size=8, rgb=c_primary)
+        text_fit(f"Pending approval: INR {pending_amount:,.2f}", 420, cur_y - 11, 135, font="F2", size=8, rgb=c_pending)
+        cur_y -= 16
+        if DEDUCTIONS_ROW_H:
+            # Short payments: settled milk value that was not paid (deducted, see the bill's note).
+            pdf.draw_rect(35, cur_y - 16, 525, 16, fill_rgb=c_white, stroke_rgb=c_leaf, line_width=0.8)
+            text_fit(f"Deductions / short payment: INR {deductions:,.2f}  (settled milk value "
+                     f"INR {settled_value:,.2f} - paid INR {paid_total:,.2f})",
+                     42, cur_y - 11, 513, font="F2", size=8, rgb=c_corrected)
+            cur_y -= 16
+        cur_y -= 8
 
-        # Critical Financial Clarification Box (Section 1.2 requirement word-for-word)
+        # Critical financial clarification (Section 1.2 requirement, word for word)
         pdf.draw_rect(35, cur_y - 48, 525, 46, fill_rgb=c_cream, stroke_rgb=c_accent, line_width=1.2)
         pdf.draw_text("IMPORTANT FINANCIAL CLARIFICATION & NOTICE:", 45, cur_y - 12, font="F2", size=8, rgb=c_pending)
-        notice_line1 = "Milk value shown in this passbook represents the calculated value of recorded milk collections."
-        notice_line2 = "It does not confirm that payment has been made. Payment status is shown only when verified payment records are available."
-        pdf.draw_text(notice_line1, 45, cur_y - 25, font="F1", size=7.5, rgb=c_dark)
-        pdf.draw_text(notice_line2, 45, cur_y - 37, font="F2", size=7.5, rgb=c_dark)
+        pdf.draw_text("Milk value shown in this passbook represents the calculated value of recorded milk collections.",
+                      45, cur_y - 25, font="F1", size=7.5, rgb=c_dark)
+        text_fit("It does not confirm that payment has been made. Payment status is shown only when verified payment records are available.",
+                 45, cur_y - 37, 505, font="F2", size=7.5)
         cur_y -= 54
 
-        # Official Stamp and Certification Box
+        # Official stamp and certification box
         pdf.draw_rect(35, cur_y - 40, 525, 38, fill_rgb=c_white, stroke_rgb=c_border)
         pdf.draw_text("OFFICIAL COOPERATIVE VERIFICATION & SIGNATURE SEAL:", 45, cur_y - 12, font="F2", size=7.5, rgb=c_primary)
-        pdf.draw_text("1. All milk intakes logged through calibrated dairy cooperative weighing and testing equipment.", 45, cur_y - 23, font="F1", size=7, rgb=c_dark)
-        pdf.draw_text("2. Inquiries regarding weights, Fat/SNF tests or adjustments must be reported within 3 days.", 45, cur_y - 33, font="F1", size=7, rgb=c_dark)
-
+        pdf.draw_text("1. All milk intakes logged through calibrated dairy cooperative weighing and testing equipment.",
+                      45, cur_y - 23, font="F1", size=7, rgb=c_dark)
+        pdf.draw_text("2. Inquiries regarding weights, Fat/SNF tests or adjustments must be reported within 3 days.",
+                      45, cur_y - 33, font="F1", size=7, rgb=c_dark)
         pdf.draw_text("Digital System Verified", 420, cur_y - 15, font="F2", size=7.5, rgb=c_primary)
         pdf.draw_line(410, cur_y - 22, 535, cur_y - 22, rgb=c_leaf, width=1)
-        pdf.draw_text(f"Issued by Secretary / Admin", 420, cur_y - 32, font="F1", size=6.5, rgb=c_gray)
+        pdf.draw_text("Issued by Secretary / Admin", 420, cur_y - 32, font="F1", size=6.5, rgb=c_gray)
 
-    # If single page, render totals and notice immediately on Page 1
-    if total_pages == 1:
-        draw_final_summary_and_notice(y - 8)
-        draw_page_footer(1, 1)
+    # ------------------------------------------------------------------ pages
+    for page_no, page_records in enumerate(pages, start=1):
+        if page_no == 1:
+            draw_first_page_header()
+            y = draw_table_headers(PAGE1_TABLE_TOP)
+        else:
+            draw_continuation_header()
+            y = draw_table_headers(CONT_TABLE_TOP)
+        for i, rec in enumerate(page_records):
+            draw_row(rec, i, y)
+            y -= ROW_H
+        if not records:
+            pdf.draw_rect(35, y - 28, 525, 28, fill_rgb=c_white, stroke_rgb=c_border)
+            pdf.draw_text("No milk collection records found for this farmer in the selected statement period.",
+                          95, y - 17, font="F1", size=8.5, rgb=c_gray)
+            y -= 28
+        if page_no == len(pages) and not summary_on_own_page:
+            draw_final_summary_and_notice(y - 8)
+        draw_page_footer(page_no, total_pages)
         pdf.finish_page()
-    else:
-        # Finish Page 1
-        draw_page_footer(1, total_pages)
+
+    if summary_on_own_page:
+        draw_continuation_header()
+        draw_final_summary_and_notice(SUMMARY_PAGE_TOP)
+        draw_page_footer(total_pages, total_pages)
         pdf.finish_page()
-
-        # ========================== CONTINUATION PAGES ==========================
-        current_rec_idx = page1_max_records
-        for p in range(2, total_pages + 1):
-            # Continuation Header
-            pdf.draw_rect(0, 775, 595, 67, fill_rgb=c_primary)
-            pdf.draw_text("DAIRYSATHI MILK E-PASSBOOK (CONTINUATION SHEET)", 40, 818, font="F2", size=13, rgb=c_white)
-            pdf.draw_text(f"{coop_name}  |  Farmer: {farmer_name} ({farmer_uid})", 40, 800, font="F1", size=9.5, rgb=c_accent)
-            pdf.draw_text(f"Statement Ref: {reference_no}  |  Period: {period_start} to {period_end}", 40, 786, font="F1", size=8, rgb=c_cream)
-
-            # Table Header
-            y = 750
-            y = draw_table_headers(y)
-
-            # Table rows for this page
-            page_records = records[current_rec_idx : current_rec_idx + 30]
-            current_rec_idx += len(page_records)
-
-            for i, rec in enumerate(page_records):
-                bg = c_cream if i % 2 == 0 else c_white
-                pdf.draw_rect(35, y - 16, 525, 16, fill_rgb=bg, stroke_rgb=c_border, line_width=0.5)
-
-                r_date = str(rec.get("collection_date", ""))
-                r_sess = str(rec.get("session", "")).capitalize()
-                r_qty = f"{float(rec.get('quantity_litres', 0.0)):.1f}"
-                fat = rec.get("fat_percentage")
-                r_fat = f"{float(fat):.1f}%" if fat is not None else "-"
-                snf = rec.get("snf_percentage")
-                r_snf = f"{float(snf):.1f}%" if snf is not None else "-"
-                r_rate = f"INR {float(rec.get('rate_per_litre', 0.0)):.2f}"
-                r_amt = f"INR {float(rec.get('total_amount', 0.0)):,.2f}"
-
-                status_raw = str(rec.get("record_status") or rec.get("payment_status") or "recorded").lower()
-                if status_raw == "corrected":
-                    r_status = "Corrected"
-                    st_color = c_corrected
-                elif status_raw == "settled":
-                    r_status = "Settled"
-                    st_color = c_settled
-                else:
-                    r_status = "Recorded"
-                    st_color = c_dark
-
-                pdf.draw_text(r_date, 42, y - 11, font="F1", size=8, rgb=c_dark)
-                pdf.draw_text(r_sess, 110, y - 11, font="F1", size=8, rgb=c_dark)
-                pdf.draw_text(r_qty, 165, y - 11, font="F2", size=8, rgb=c_dark)
-                pdf.draw_text(r_fat, 215, y - 11, font="F1", size=8, rgb=c_dark)
-                pdf.draw_text(r_snf, 260, y - 11, font="F1", size=8, rgb=c_dark)
-                pdf.draw_text(r_rate, 305, y - 11, font="F1", size=8, rgb=c_dark)
-                pdf.draw_text(r_amt, 365, y - 11, font="F2", size=8, rgb=c_primary)
-                pdf.draw_text(r_status, 475, y - 11, font="F2", size=8, rgb=st_color)
-
-                y -= 16
-
-            # If last page, render final summary and notice
-            if p == total_pages:
-                draw_final_summary_and_notice(y - 8)
-
-            draw_page_footer(p, total_pages)
-            pdf.finish_page()
 
     return pdf.build()

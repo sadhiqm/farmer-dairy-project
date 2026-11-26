@@ -5,7 +5,7 @@ import base64
 import os
 import datetime
 from typing import Optional, Dict, Any
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.config import settings
@@ -81,6 +81,20 @@ def clear_login_failures(*parts: str) -> None:
     _failed_logins.pop(_throttle_key(*parts), None)
 
 
+def account_throttle_key(kind: str, account_id: int) -> tuple:
+    """Lock-out key of one resolved account (farmer or admin), independent of how the user typed
+    their identifier and of the client address."""
+    return ("account", kind, str(account_id))
+
+
+def clear_account_lockouts(*parts: str) -> None:
+    """Lift every lockout for an account, whichever client address it was recorded with
+    (e.g. after an administrator resets the password or PIN)."""
+    key = _throttle_key(*parts)
+    for existing in [k for k in _failed_logins if k == key or k.startswith(key + "|")]:
+        _failed_logins.pop(existing, None)
+
+
 def create_access_token(data: dict, expires_delta: Optional[datetime.timedelta] = None) -> str:
     to_encode = data.copy()
     if expires_delta:
@@ -131,48 +145,106 @@ def decode_access_token(token: str) -> Dict[str, Any]:
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or malformed token")
 
-# Dependency for current authenticated user
-def get_current_user_payload(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme)) -> Dict[str, Any]:
-    if not credentials or not credentials.credentials:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials missing")
-    return decode_access_token(credentials.credentials)
+CSRF_HEADER = "X-Requested-With"
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=settings.COOKIE_NAME,
+        value=token,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.COOKIE_SAMESITE.lower(),
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=settings.COOKIE_NAME,
+        path="/",
+        secure=settings.cookie_secure,
+        httponly=True,
+        samesite=settings.COOKIE_SAMESITE.lower(),
+    )
+
+
+def _load_principal(db: Session, payload: Dict[str, Any]):
+    """Re-checks the token's subject against the database on every request, so deactivating a
+    farmer/admin (or moving them out of the cooperative) takes effect immediately rather than when
+    their token expires."""
+    role = payload.get("role")
+    user_id = payload.get("user_id")
+    coop_id = payload.get("cooperative_id")
+    if role == "admin":
+        principal = db.query(models.AdminUser).filter(
+            models.AdminUser.id == user_id,
+            models.AdminUser.cooperative_id == coop_id,
+            models.AdminUser.is_active == True
+        ).first()
+    elif role == "farmer":
+        principal = db.query(models.Farmer).filter(
+            models.Farmer.id == user_id,
+            models.Farmer.cooperative_id == coop_id,
+            models.Farmer.is_active == True
+        ).first()
+    else:
+        principal = None
+    if principal is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account not found or inactive")
+    return principal
+
+
+# Dependency for current authenticated user.
+# Accepts an Authorization: Bearer token (API clients) or the httpOnly session cookie (web app).
+# Every authenticated route goes through here, so the account is verified as active on each call.
+def get_current_user_payload(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    if credentials and credentials.credentials:
+        payload = decode_access_token(credentials.credentials)
+    else:
+        cookie_token = request.cookies.get(settings.COOKIE_NAME)
+        if not cookie_token:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials missing")
+
+        # Cookie auth is ambient, so state-changing requests need CSRF protection: a custom header
+        # cannot be sent cross-origin without a CORS preflight, which only allowed origins pass.
+        if request.method not in SAFE_METHODS and request.headers.get(CSRF_HEADER) != settings.CSRF_HEADER_VALUE:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing CSRF header")
+        payload = decode_access_token(cookie_token)
+
+    # get_db is cached per request, so the principal is attached to the same session the route uses.
+    request.state.principal = _load_principal(db, payload)
+    return payload
+
 
 def get_current_admin(
+    request: Request,
     payload: Dict[str, Any] = Depends(get_current_user_payload),
-    db: Session = Depends(get_db)
 ) -> models.AdminUser:
     if payload.get("role") != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authorization required")
-    
-    admin_id = payload.get("user_id")
-    coop_id = payload.get("cooperative_id")
-    
-    admin = db.query(models.AdminUser).filter(
-        models.AdminUser.id == admin_id,
-        models.AdminUser.cooperative_id == coop_id,
-        models.AdminUser.is_active == True
-    ).first()
-    
-    if not admin:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin account not found or inactive")
+    return request.state.principal
+
+
+def get_current_manager(admin: models.AdminUser = Depends(get_current_admin)) -> models.AdminUser:
+    """Administrators only (role "admin"): managing staff accounts and deleting farmers.
+    Supervisors (role "supervisor") can do the daily work but not these."""
+    if (admin.role or "admin") != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only a cooperative administrator can do this (your role: supervisor).")
     return admin
 
+
 def get_current_farmer(
+    request: Request,
     payload: Dict[str, Any] = Depends(get_current_user_payload),
-    db: Session = Depends(get_db)
 ) -> models.Farmer:
     if payload.get("role") != "farmer":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Farmer authorization required")
-    
-    farmer_id = payload.get("user_id")
-    coop_id = payload.get("cooperative_id")
-    
-    farmer = db.query(models.Farmer).filter(
-        models.Farmer.id == farmer_id,
-        models.Farmer.cooperative_id == coop_id,
-        models.Farmer.is_active == True
-    ).first()
-    
-    if not farmer:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Farmer account not found or inactive")
-    return farmer
+    return request.state.principal

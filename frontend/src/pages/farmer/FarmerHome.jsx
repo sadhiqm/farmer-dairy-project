@@ -3,9 +3,17 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { t } from '../../i18n';
+import { formatINR } from '../../lib/paymentStatus';
+import { ruleRatePerLitre } from './farmerRate';
 import {
-  MilkIcon, CattleIcon, AssistantIcon, SunIcon, MoonIcon,
-  SpeakerIcon, ArrowRightIcon, CalendarIcon, ShieldCheckIcon, PhoneIcon
+  MilkIcon,
+  CattleIcon,
+  AssistantIcon,
+  SunIcon,
+  MoonIcon,
+  SpeakerIcon,
+  CalendarIcon,
+  ShieldCheckIcon
 } from '../../components/Icons';
 
 export function FarmerHome() {
@@ -14,7 +22,7 @@ export function FarmerHome() {
   const [passbookSummary, setPassbookSummary] = useState(null);
   const [rateRule, setRateRule] = useState(null);
   const [nextReminder, setNextReminder] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [_loading, setLoading] = useState(true);
   const [speaking, setSpeaking] = useState(false);
 
   useEffect(() => {
@@ -41,6 +49,8 @@ export function FarmerHome() {
     loadData();
   }, []);
 
+  const ratePerLitre = ruleRatePerLitre(rateRule);
+
   const handleSpeakSummary = () => {
     if (!('speechSynthesis' in window)) {
       alert("Text-to-speech is not supported in this browser.");
@@ -53,16 +63,17 @@ export function FarmerHome() {
     }
 
     let speechText = "";
+    const spokenRate = ratePerLitre === null ? null : ratePerLitre.toFixed(2);
     if (language === 'kn') {
       speechText = `ನಮಸ್ಕಾರ ${user?.name}. ` +
         `ಇಂದು ಬೆಳಿಗ್ಗೆ ${todayMilk?.morning_litres || 0} ಲೀಟರ್, ಸಂಜೆ ${todayMilk?.evening_litres || 0} ಲೀಟರ್ ಹಾಲು ದಾಖಲಾಗಿದೆ. ` +
-        `ಪ್ರಸ್ತುತ ಹಾಲಿನ ದರ ಲೀಟರ್‌ಗೆ ₹${rateRule?.base_rate || 40}. ` +
+        (spokenRate !== null ? `ಪ್ರಸ್ತುತ ಹಾಲಿನ ದರ ಲೀಟರ್‌ಗೆ ₹${spokenRate}. ` : '') +
         `ಈ ತಿಂಗಳ ಒಟ್ಟು ಆದಾಯ ₹${passbookSummary?.total_earnings || 0}. ಬಾಕಿ ಬರಬೇಕಾದ ಹಣ ₹${passbookSummary?.pending_amount || 0}. ` +
         (nextReminder ? `ಮುಂದಿನ ಜ್ಞಾಪನೆ: ${nextReminder.title_kn || nextReminder.title}.` : '');
     } else {
       speechText = `Hello ${user?.name}. ` +
         `Today's collection is ${todayMilk?.morning_litres || 0} litres in the morning and ${todayMilk?.evening_litres || 0} litres in the evening. ` +
-        `Current milk rate is ₹${rateRule?.base_rate || 40} per litre. ` +
+        (spokenRate !== null ? `Current milk rate is ₹${spokenRate} per litre. ` : '') +
         `This month's earnings are ₹${passbookSummary?.total_earnings || 0}, with a pending balance of ₹${passbookSummary?.pending_amount || 0}. ` +
         (nextReminder ? `Your next reminder is: ${nextReminder.title}.` : '');
     }
@@ -141,7 +152,7 @@ export function FarmerHome() {
           </span>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
           {/* Morning */}
           <div style={{
             padding: '0.85rem',
@@ -185,7 +196,7 @@ export function FarmerHome() {
           borderRadius: 'var(--radius-sm)',
           fontSize: '0.88rem'
         }}>
-          <span>{t("rate_today", language)}: <strong>₹{rateRule ? rateRule.base_rate.toFixed(2) : '—'}/L</strong></span>
+          <span>{t("rate_today", language)}: <strong>{ratePerLitre !== null ? `₹${ratePerLitre.toFixed(2)}` : '₹—'}/L</strong></span>
           <span style={{ color: 'var(--primary)', fontWeight: 700 }}>
             {language === 'kn' ? 'ಇಂದಿನ ಒಟ್ಟು' : 'Today'}: ₹{todayMilk ? todayMilk.total_amount.toFixed(2) : '0.00'}
           </span>
@@ -197,14 +208,14 @@ export function FarmerHome() {
         <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '0.85rem' }}>
           {language === 'kn' ? 'ನನ್ನ ಪಾವತಿ ವಿವರ' : 'My Payments'}
         </h2>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
           <div style={{ padding: '0.85rem', backgroundColor: 'var(--bg-page)', borderRadius: 'var(--radius-sm)' }}>
             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t("earnings_month", language)}</div>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--primary)' }}>
-              ₹{passbookSummary ? passbookSummary.total_earnings.toLocaleString() : '0'}
+            <div style={{ fontSize: 'clamp(1.05rem, 5vw, 1.3rem)', fontWeight: 800, color: 'var(--primary)', overflowWrap: 'anywhere' }}>
+              {formatINR(passbookSummary?.total_earnings)}
             </div>
             <div style={{ fontSize: '0.75rem', color: 'var(--status-settled)', fontWeight: 600 }}>
-              Paid: ₹{passbookSummary ? passbookSummary.paid_amount.toLocaleString() : '0'}
+              Paid: {formatINR(passbookSummary?.paid_amount)}
             </div>
           </div>
 
@@ -215,8 +226,8 @@ export function FarmerHome() {
             border: '1px solid var(--status-pending)'
           }}>
             <div style={{ fontSize: '0.8rem', color: 'var(--status-pending)' }}>{t("pending_payout", language)}</div>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--status-pending)' }}>
-              ₹{passbookSummary ? passbookSummary.pending_amount.toLocaleString() : '0'}
+            <div style={{ fontSize: 'clamp(1.05rem, 5vw, 1.3rem)', fontWeight: 800, color: 'var(--status-pending)', overflowWrap: 'anywhere' }}>
+              {formatINR(passbookSummary?.pending_amount)}
             </div>
             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
               {language === 'kn' ? 'ಮುಂದಿನ ಬಿಲ್ಲಿಂಗ್‌ನಲ್ಲಿ ಜಮೆ' : 'Pending bank credit'}
@@ -250,7 +261,7 @@ export function FarmerHome() {
       <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--primary)', marginBottom: '0.85rem' }}>
         {language === 'kn' ? 'ಮುಖ್ಯ ಸೇವೆಗಳು' : 'Quick Actions'}
       </h2>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', marginBottom: '2rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.85rem', marginBottom: '2rem' }}>
         <Link
           to="/farmer/passbook"
           className="card"

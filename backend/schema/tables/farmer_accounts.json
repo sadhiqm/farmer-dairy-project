@@ -1,0 +1,60 @@
+{
+  "columns": {
+    "farmer_id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "id": {
+      "default": null,
+      "nullable": false,
+      "type": "INTEGER"
+    },
+    "is_active": {
+      "default": null,
+      "nullable": true,
+      "type": "BOOLEAN"
+    },
+    "language_preference": {
+      "default": null,
+      "nullable": true,
+      "type": "VARCHAR(10)"
+    },
+    "last_login": {
+      "default": null,
+      "nullable": true,
+      "type": "DATETIME"
+    },
+    "pin_hash": {
+      "default": null,
+      "nullable": false,
+      "type": "VARCHAR(255)"
+    }
+  },
+  "foreign_keys": [
+    {
+      "columns": [
+        "farmer_id"
+      ],
+      "references": "farmers(id)"
+    }
+  ],
+  "indexes": {
+    "ix_farmer_accounts_farmer_id": {
+      "columns": [
+        "farmer_id"
+      ],
+      "unique": true
+    },
+    "ix_farmer_accounts_id": {
+      "columns": [
+        "id"
+      ],
+      "unique": false
+    }
+  },
+  "primary_key": [
+    "id"
+  ],
+  "unique_constraints": []
+}

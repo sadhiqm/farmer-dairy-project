@@ -1,10 +1,13 @@
 import datetime
+import math
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
+from app.timeutil import local_today
 from app.database import get_db
 from app import models, schemas
+from app.money import D, q2, clamp, calc_amount
 from app.security import get_current_admin, get_current_user_payload
 
 router = APIRouter(prefix="/rates", tags=["Milk Rate Management"])
@@ -25,22 +28,21 @@ def compute_rate(rule: models.MilkRateRule, fat: Optional[float] = None, snf: Op
 
     if calc_method == "flat_rate":
         flat = rule.flat_rate if rule.flat_rate is not None else rule.base_rate
-        return round(float(flat), 2)
+        return q2(flat)
 
-    # Quality formula calculation
-    f = fat if fat is not None else rule.base_fat
-    s = snf if snf is not None else rule.base_snf
+    # Quality formula calculation (exact decimal arithmetic)
+    f = D(fat if fat is not None else rule.base_fat)
+    s_ = D(snf if snf is not None else rule.base_snf)
 
-    fat_diff = f - rule.base_fat
-    snf_diff = s - rule.base_snf
-
-    rate = rule.base_rate + (fat_diff * 10.0 * rule.fat_rate_step) + (snf_diff * 10.0 * rule.snf_rate_step)
+    rate = (
+        D(rule.base_rate)
+        + (f - D(rule.base_fat)) * 10 * D(rule.fat_rate_step)
+        + (s_ - D(rule.base_snf)) * 10 * D(rule.snf_rate_step)
+    )
 
     min_r = rule.min_rate if rule.min_rate is not None else 20.0
     max_r = rule.max_rate if rule.max_rate is not None else 80.0
-
-    clamped_rate = max(min_r, min(rate, max_r))
-    return round(clamped_rate, 2)
+    return q2(clamp(rate, min_r, max_r))
 
 
 def resolve_rate_rule(db: Session, cooperative_id: int, target_date: datetime.date) -> models.MilkRateRule:
@@ -65,7 +67,7 @@ def resolve_rate_rule(db: Session, cooperative_id: int, target_date: datetime.da
     active_rule = db.query(models.MilkRateRule).filter(
         models.MilkRateRule.cooperative_id == cooperative_id,
         models.MilkRateRule.is_active == True
-    ).order_by(models.MilkRateRule.effective_date.desc()).first()
+    ).order_by(models.MilkRateRule.effective_date.desc(), models.MilkRateRule.id.desc()).first()
 
     if active_rule:
         return active_rule
@@ -87,7 +89,7 @@ def get_current_rate_rule(
     If a collection date is provided, resolves the rule effective on that date.
     """
     coop_id = payload.get("cooperative_id")
-    target_date = date or datetime.date.today()
+    target_date = date or local_today()
     rule = resolve_rate_rule(db, coop_id, target_date)
     return rule
 
@@ -115,24 +117,31 @@ def create_rate_rule(
     """
     Configures a new rate rule for the cooperative.
     Supports either flat rate or quality formula with custom steps and bounds.
+
+    Date windows never overlap: rules that started earlier end the day before this one starts; a
+    rule with the same start date is replaced; and if a later rule already exists, this (backdated)
+    rule ends the day before that later rule starts. Already-recorded milk keeps its price until it
+    is corrected.
     """
-    # Close off any existing active rule that starts before this one
-    if data.effective_to and data.effective_to < data.effective_date:
-        raise HTTPException(status_code=422, detail="Effective-to date cannot be before the effective date.")
-    if data.min_rate is not None and data.max_rate is not None and data.min_rate > data.max_rate:
-        raise HTTPException(status_code=422, detail="Minimum rate cannot exceed maximum rate.")
+    start = data.effective_date
+    day_before = start - datetime.timedelta(days=1)
+    rules = db.query(models.MilkRateRule).filter(models.MilkRateRule.cooperative_id == admin.cooperative_id).all()
 
-    prev_rules = db.query(models.MilkRateRule).filter(
-        models.MilkRateRule.cooperative_id == admin.cooperative_id,
-        models.MilkRateRule.is_active == True,
-        models.MilkRateRule.effective_date < data.effective_date
-    ).all()
-
-    day_before = data.effective_date - datetime.timedelta(days=1)
-    for pr in prev_rules:
-        if pr.effective_to is None or pr.effective_to >= data.effective_date:
+    for pr in rules:
+        pr_end = pr.effective_to
+        if pr.effective_date < start:
+            if pr_end is None or pr_end >= start:
+                pr.effective_to = day_before
+            pr.is_active = False
+        elif pr.effective_date == start:
+            # Replaced: an empty window keeps it as history (milk records may reference it).
             pr.effective_to = day_before
-        pr.is_active = False
+            pr.is_active = False
+
+    later_starts = sorted(pr.effective_date for pr in rules if pr.effective_date > start)
+    effective_to = data.effective_to
+    if later_starts and (effective_to is None or effective_to >= later_starts[0]):
+        effective_to = later_starts[0] - datetime.timedelta(days=1)
 
     new_rule = models.MilkRateRule(
         cooperative_id=admin.cooperative_id,
@@ -152,9 +161,10 @@ def create_rate_rule(
         min_rate=data.min_rate,
         max_rate=data.max_rate,
         effective_date=data.effective_date,
-        effective_to=data.effective_to,
+        effective_to=effective_to,
         created_by_admin_id=admin.id,
-        is_active=True
+        # Not "active" when a later rule already takes over (it only fills the gap before it).
+        is_active=not later_starts
     )
     db.add(new_rule)
     db.commit()
@@ -176,18 +186,22 @@ def calculate_rate_preview(
     Calculates rate per litre and total amount based on the cooperative's rule
     effective for the given collection date.
     """
-    if quantity <= 0:
+    if not math.isfinite(quantity) or quantity <= 0 or quantity > 1000:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Milk quantity must be greater than zero."
+            detail="Milk quantity must be between 0 and 1000 litres."
         )
+    for label, value, low, high in (("Fat", fat, 1.0, 15.0), ("SNF", snf, 4.0, 15.0)):
+        if value is not None and (not math.isfinite(value) or not low <= value <= high):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"{label} percentage must be between {low} and {high}.")
 
     coop_id = payload.get("cooperative_id")
-    target_date = collection_date or datetime.date.today()
+    target_date = collection_date or local_today()
     rule = resolve_rate_rule(db, coop_id, target_date)
 
     rate = compute_rate(rule, fat, snf)
-    amount = round(quantity * rate, 2)
+    amount = calc_amount(quantity, rate)
 
     return {
         "quantity_litres": round(quantity, 2),

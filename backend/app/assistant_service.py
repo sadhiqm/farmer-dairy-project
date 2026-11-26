@@ -55,7 +55,8 @@ KNOWLEDGE_BASE = [
         ]
     },
     {
-        "keywords": ["vet", "contact", "emergency", "sick", "signs", "ill", "doctor", "ವೈದ್ಯ", "ತುರ್ತು", "ಜ್ವರ", "ಖಾಯಿಲೆ", "ರೋಗ"],
+        "keywords": ["vet", "contact", "emergency", "sick", "signs", "ill", "doctor", "fever", "bloat", "bloating",
+                     "not eating", "stopped eating", "ವೈದ್ಯ", "ತುರ್ತು", "ಜ್ವರ", "ಖಾಯಿಲೆ", "ರೋಗ"],
         "en": (
             "Signs When You Must Contact a Veterinarian Promptly:\n\n"
             "1. High Body Temperature (Normal is 101.5°F / 38.6°C. Above 103°F indicates infection).\n"
@@ -204,6 +205,20 @@ KNOWLEDGE_BASE = [
     }
 ]
 
+DEFAULT_VET_NAME = "Dr. Ramesh Hegde (KMF Veterinary Officer)"
+DEFAULT_VET_PHONE = "08182-249012 / 9845123456"
+
+
+def keyword_matches(keyword: str, query: str) -> bool:
+    """English keywords must match whole words ("rain" does not contain the keyword "ai", "fatigue"
+    is not "fat"); a plural "s"/"es" is allowed. Kannada keywords match inside words, because
+    Kannada adds case endings to the word itself (ಲಸಿಕೆ -> ಲಸಿಕೆಯನ್ನು)."""
+    kw = keyword.lower()
+    if not kw.isascii():
+        return kw in query
+    return re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?:s|es)?(?![a-z0-9])", query) is not None
+
+
 def get_assistant_response(
     query: str,
     language: str = "en",
@@ -214,11 +229,13 @@ def get_assistant_response(
     Uses real LLM when configured, or rich curated knowledge base in local/offline fallback mode.
     """
     lang = "kn" if language in ["kn", "kannada"] else "en"
-    clean_query = query.strip().lower()
+    clean_query = (query or "").strip().lower()
+    info = cooperative_info or {}
 
     vet_contact = {
-        "name": cooperative_info.get("vet_doctor_name", "Dr. Ramesh Hegde (KMF Veterinary Officer)") if cooperative_info else "Dr. Ramesh Hegde (KMF Veterinary Officer)",
-        "phone": cooperative_info.get("vet_contact_phone", "08182-249012 / 9845123456") if cooperative_info else "08182-249012 / 9845123456",
+        # A cooperative without a vet on record has NULL in these columns: fall back, never crash.
+        "name": info.get("vet_doctor_name") or DEFAULT_VET_NAME,
+        "phone": info.get("vet_contact_phone") or DEFAULT_VET_PHONE,
         "emergency_hours": "6:00 AM - 9:00 PM (Emergency 24x7)"
     }
 
@@ -270,7 +287,7 @@ def get_assistant_response(
     for item in KNOWLEDGE_BASE:
         score = 0
         for kw in item["keywords"]:
-            if kw.lower() in clean_query:
+            if keyword_matches(kw, clean_query):
                 score += 2
         if score > max_score:
             max_score = score

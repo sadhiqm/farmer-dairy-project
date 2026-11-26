@@ -1,0 +1,28 @@
+{
+  "format_version": 1,
+  "dialect": "sqlite",
+  "database": "sqlite:///D:/vinay e drive data/sahana/farmer-dairy-project/backend/dairysathi.db",
+  "captured_at": "2026-11-21T14:36:25+00:00",
+  "table_count": 19,
+  "tables": [
+    "admin_users",
+    "announcement_notifications",
+    "announcements",
+    "cattle",
+    "cattle_reminders",
+    "cattle_requests",
+    "cooperatives",
+    "farmer_accounts",
+    "farmers",
+    "milk_collections",
+    "milk_rate_rules",
+    "milk_record_audits",
+    "notification_reads",
+    "notifications",
+    "passbook_download_audits",
+    "payment_settlements",
+    "settlement_status_history",
+    "sms_campaigns",
+    "sms_notification_jobs"
+  ]
+}

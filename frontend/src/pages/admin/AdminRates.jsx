@@ -1,10 +1,26 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
-import { TrendingUpIcon, CheckCircleIcon, AlertTriangleIcon } from '../../components/Icons';
+import { todayISO } from '../../lib/dates';
+
+// Number from a form field, or `fallback` when the field is empty/not a number. Unlike `x || d`
+// this keeps a configured 0 (e.g. a fat step of 0).
+const numOr = (value, fallback) => {
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+// A backdated rule ends the day before the next existing rule; the server reports that as
+// `effective_to`, so tell the admin the exact period the new rule covers.
+function publishedMessage(created, requestedFrom) {
+  const from = created?.effective_date || requestedFrom;
+  return created?.effective_to
+    ? `Rate rule published: applies from ${from} to ${created.effective_to} (a later rule takes over after that).`
+    : `Rate rule published: applies from ${from} onwards.`;
+}
 
 export function AdminRates() {
-  const [currentRule, setCurrentRule] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [_currentRule, setCurrentRule] = useState(null);
+  const [_loading, setLoading] = useState(true);
 
   // Form State
   const [ruleName, setRuleName] = useState('Cooperative Quality Procurement Rule');
@@ -18,7 +34,7 @@ export function AdminRates() {
   const [snfStep, setSnfStep] = useState(0.30);
   const [minRate, setMinRate] = useState(20.0);
   const [maxRate, setMaxRate] = useState(80.0);
-  const [effectiveDate, setEffectiveDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [effectiveDate, setEffectiveDate] = useState(() => todayISO());
 
   // Simulator State
   const [simQty, setSimQty] = useState(10);
@@ -39,14 +55,14 @@ export function AdminRates() {
         setRuleName(rule.rule_name || 'Standard Quality Matrix');
         setVersion(rule.version || '1.0');
         setCalculationMethod(rule.calculation_method || 'fat_snf_formula');
-        setFlatRate(rule.flat_rate || 40.0);
-        setBaseRate(rule.base_rate);
-        setBaseFat(rule.base_fat);
-        setBaseSnf(rule.base_snf);
-        setFatStep(rule.fat_rate_step);
-        setSnfStep(rule.snf_rate_step);
-        setMinRate(rule.min_rate || 20.0);
-        setMaxRate(rule.max_rate || 80.0);
+        setFlatRate(rule.flat_rate ?? 40.0);
+        setBaseRate(rule.base_rate ?? 41.0);
+        setBaseFat(rule.base_fat ?? 4.0);
+        setBaseSnf(rule.base_snf ?? 8.5);
+        setFatStep(rule.fat_rate_step ?? 0.45);
+        setSnfStep(rule.snf_rate_step ?? 0.30);
+        setMinRate(rule.min_rate ?? 20.0);
+        setMaxRate(rule.max_rate ?? 80.0);
       }
     } catch (e) {
       console.error(e);
@@ -63,12 +79,12 @@ export function AdminRates() {
   useEffect(() => {
     let rate = 0;
     if (calculationMethod === 'flat_rate') {
-      rate = parseFloat(flatRate) || 0;
+      rate = numOr(flatRate, 0);
     } else {
-      const fDiff = simFat - (parseFloat(baseFat) || 4.0);
-      const sDiff = simSnf - (parseFloat(baseSnf) || 8.5);
-      const calculated = (parseFloat(baseRate) || 40.0) + (fDiff * 10 * (parseFloat(fatStep) || 0.45)) + (sDiff * 10 * (parseFloat(snfStep) || 0.30));
-      rate = Math.max(parseFloat(minRate) || 20.0, Math.min(calculated, parseFloat(maxRate) || 80.0));
+      const fDiff = simFat - numOr(baseFat, 4.0);
+      const sDiff = simSnf - numOr(baseSnf, 8.5);
+      const calculated = numOr(baseRate, 40.0) + (fDiff * 10 * numOr(fatStep, 0.45)) + (sDiff * 10 * numOr(snfStep, 0.30));
+      rate = Math.max(numOr(minRate, 20.0), Math.min(calculated, numOr(maxRate, 80.0)));
     }
     const roundedRate = Math.round(rate * 100) / 100;
     setSimRate(roundedRate);
@@ -82,7 +98,7 @@ export function AdminRates() {
     setIsSubmitting(true);
 
     try {
-      await api.createRate({
+      const created = await api.createRate({
         rule_name: ruleName.trim(),
         version: version.trim(),
         calculation_method: calculationMethod,
@@ -100,7 +116,7 @@ export function AdminRates() {
         max_rate: parseFloat(maxRate),
         effective_date: effectiveDate
       });
-      setSuccessMsg("Cooperative milk rate configuration published successfully!");
+      setSuccessMsg(publishedMessage(created, effectiveDate));
       loadRate();
     } catch (err) {
       setErrorMsg(err.message || "Failed to update rate rule");
@@ -134,7 +150,7 @@ export function AdminRates() {
         <strong>Cooperative Pricing Policy Notice:</strong> Default rate formulas are loaded as <em>fictional demonstration data</em> for demonstration purposes. Cooperatives can configure either a simple flat rate per litre or a quality matrix with customized Fat and SNF steps.
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.5rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: '1.5rem' }}>
         {/* Active Rule Form */}
         <div className="card">
           <h3 style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--primary)', marginBottom: '1rem' }}>
